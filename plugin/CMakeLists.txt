@@ -35,7 +35,7 @@ if(DRUMFORM_EMBED_DEV_PATHS)
   get_filename_component(_models "${CMAKE_CURRENT_SOURCE_DIR}/../models" ABSOLUTE)
 endif()
 
-add_library(drumform_kit STATIC Kit.cpp Kit.h Files.cpp Files.h Ideas.h Platform.cpp Platform.h)
+add_library(drumform_kit STATIC Kit.cpp Kit.h Download.cpp Download.h Files.cpp Files.h Ideas.h Platform.cpp Platform.h)
 target_include_directories(drumform_kit PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(drumform_kit PUBLIC drumform_core)
 if(WIN32)

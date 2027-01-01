@@ -1,5 +1,5 @@
 #include "Kit.h"
-#include "signal.h"
+#include "dsp.h"
 
 #include "ggml-backend.h"
 

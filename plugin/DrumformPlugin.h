@@ -1,5 +1,6 @@
 #pragma once
 #include "IPlug_include_in_plug_hdr.h"
+#include "Download.h"
 #include "Files.h"
 
 #include <chrono>
@@ -78,6 +79,7 @@ private:
   void editDice(const std::function<void(DiceList&)>& edit);
 
   void findModel();
+  void downloadModel(); // or stops it
   void configureKit();
   void chooseModel();
 
@@ -101,10 +103,12 @@ private:
   std::chrono::steady_clock::time_point chosen_, jumped_; // when a pad was last clicked, and the last jump to one
   int audition_ = -1; // a pad to play when its render is done
   std::filesystem::path model_;
+  std::chrono::steady_clock::time_point looked_; // for a model, last
   std::string notice_;
   bool problem_ = false; // the notice is about something that failed
   std::string diceName_; // empty for the built-in list
   Kit kit_;
+  Download download_;
 
   // Notes from the window, as a bit per pad. Hosts send theirs through ProcessMidiMsg.
   std::atomic<uint32_t> clicked_{0};

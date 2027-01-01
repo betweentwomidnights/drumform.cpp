@@ -2,7 +2,7 @@
 #pragma once
 
 #include "nets.h"
-#include "signal.h"
+#include "dsp.h"
 
 namespace drumform {
 

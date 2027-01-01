@@ -1,7 +1,7 @@
 // grid.h: the lapped cosine grids (drumform/dsp/basis_grid.py, basis_codec.py, basis_anchor.py).
 #pragma once
 
-#include "signal.h"
+#include "dsp.h"
 
 namespace drumform {
 

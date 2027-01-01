@@ -1,4 +1,4 @@
-// signal.h: FFTs and the SciPy/NumPy array routines the engine relies on, with the same edge rules.
+// dsp.h: FFTs and the SciPy/NumPy array routines the engine relies on, with the same edge rules.
 #pragma once
 
 #include "common.h"
