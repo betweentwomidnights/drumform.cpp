@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "adapter.h"
 #include "preset.h"
 #include "rng.h"
 #include "text.h"
@@ -53,6 +54,10 @@ void validate(const drumform_request& r) {
         for (double v : r.pin_times) need(in(v, 0, 15000), "Pin a rendered hit first");
         for (double v : r.pin_levels) need(in(v, -220, 220), "Pin a rendered hit first");
     }
+    if (r.adapter) {
+        if (r.adapter->instrument != r.instrument) throw std::invalid_argument(std::string("This fine-tune is for the ") + CLASSES[r.adapter->instrument]);
+        need(r.style_seed < 0, "A fine-tune has its own timbre, so it cannot use a style seed");
+    }
 }
 
 VecF body_noise(uint32_t seed) {
@@ -91,6 +96,7 @@ static void append(std::string& key, std::initializer_list<double> values) { app
 
 Hit Engine::render(const drumform_request& r) {
     validate(r);
+    if (r.adapter && r.adapter->base != nets.digest()) throw std::invalid_argument("This fine-tune was made for other Drumform weights");
     const Instrument k = (Instrument)r.instrument;
     Request q;
     q.instrument = k;
@@ -105,8 +111,14 @@ Hit Engine::render(const drumform_request& r) {
     hit.plan = reader.plan(q);
     const Plan& p = hit.plan;
 
-    VecF style;
-    if (r.style_seed >= 0) {
+    VecF style, offset = p.offset;
+    if (r.adapter) {
+        style = r.adapter->style;
+        if (std::any_of(p.shift.begin(), p.shift.end(), [](float v) { return v != 0; }))
+            for (int i = 0; i < 64; i++) style[i] = (float)clamp(style[i] + p.shift[i], -3, 3);
+        offset.resize(704);
+        for (int i = 0; i < 704; i++) offset[i] += r.adapter->delta[i]; // the network adds this to the instrument's embedding
+    } else if (r.style_seed >= 0) {
         NumpyRng rng({ 3628437, (uint64_t)r.style_seed, 20000013 });
         VecF noise(64);
         for (auto& v : noise) v = rng.normal_f();
@@ -119,13 +131,13 @@ Hit Engine::render(const drumform_request& r) {
     append(key, { (double)k, (double)r.seed, (double)detail, r.dips && k == CYMBAL ? 1.0 : 0.0 });
     append(key, style);
     append(key, p.z);
-    append(key, p.offset);
+    append(key, offset);
     append(key, p.shift);
     Cache& c = caches_[k];
     if (key != c.body_key) {
         c.body_key.clear(); // stays empty if this throws
         c.finish_key.clear();
-        const Fields f = draw(k, r.seed, p.z, style, p.offset, p.shift);
+        const Fields f = draw(k, r.seed, p.z, style, offset, p.shift);
         c.mono = decode(nets, k, r.seed, f, detail, r.dips != 0);
         c.body_key = key;
     }
@@ -299,6 +311,18 @@ int drumform_control_scale(const drumform_engine* e, int instrument, int control
 }
 const char* drumform_backend(const drumform_engine* e) { return e->engine.nets.backend().c_str(); }
 
+drumform_adapter* drumform_adapter_open(const char* path, char* error, size_t size) {
+    try {
+        return new drumform_adapter(read_adapter(path ? path : ""));
+    } catch (const std::exception& e) {
+        report(error, size, e.what());
+        return nullptr;
+    }
+}
+void drumform_adapter_close(drumform_adapter* a) { delete a; }
+int drumform_adapter_instrument(const drumform_adapter* a) { return a->instrument; }
+const char* drumform_adapter_id(const drumform_adapter* a) { return a->id.c_str(); }
+
 void drumform_defaults(drumform_request* r, int instrument) {
     *r = {};
     r->size = sizeof *r;
@@ -330,7 +354,8 @@ drumform_hit* drumform_render(drumform_engine* e, const drumform_request* r, dru
     try {
         const int64_t start = ggml_time_us();
         e->engine.nets.cancelled = cancel ? std::function<bool()>([=] { return cancel(user) != 0; }) : nullptr;
-        return result(e->engine.render(*r), *r, e->engine.nets.digest(), start);
+        const std::string& base = e->engine.nets.digest();
+        return result(e->engine.render(*r), *r, r->adapter ? base + "+" + r->adapter->id : base, start);
     } catch (const std::exception& x) {
         report(error, size, x.what());
         return nullptr;

@@ -66,6 +66,7 @@ The command line tool should also build on Linux, with `-DDRUMFORM_VULKAN=ON` or
 drumform-cli snare snare.wav --prompt "short papery snare in a small room" --seed 701
 drumform-cli kick kick.wav --starter --count 8
 drumform-cli hat hat.wav --prompt "tr909 sizzly" --knob decay=-1 --tone air=3
+drumform-cli kick kick.wav --prompt "warm" --adapter kick-kit.safetensors
 ```
 
 Run it without arguments for every option. WAVs carry their settings, so Drumform Studio and `drumform recall` can open them.
@@ -86,10 +87,11 @@ When there is no model, **download model** gets `drumform-v1-f16.gguf` from Hugg
 - **One drum** makes every note play the selected drum and renders only that one. Use it to put a Drumform on each pad of an Ableton Drum Rack, with its own effects and macros.
 - **Controls** on auto follow the prompt and seed. Drag one to hold it there, and double-click to let it go. Attack, body and decay show milliseconds and always come in that order, so dragging one past another pushes it along. When automation crosses them, the earlier one pushes the later ones.
 - **Hold all** holds every control where the hit on show has it, so you can change the prompt or reload takes and keep its shape.
+- **Fine-tune** makes a drum sound like a kit you trained. Drop its `.safetensors` file on the window, or add it from the button's menu. See [Fine-tunes](#fine-tunes).
 - **Tune to** aims the kick at a pitch in Hz, with the nearest note beside it. It waits while transpose or the pitch control is set.
 - **Keep timing** holds the envelope while you transpose, instead of stretching it.
 - **Drag the waveform** into a track or folder to take the WAV. Files are kept in `Music\Drumform`.
-- **Open** or drop a WAV or preset from Drumform Studio to load it on its drum's pad. Studio opens the files saved here too. Sounds made with a fine-tuned kit do not load yet.
+- **Open** or drop a WAV or preset from Drumform Studio to load it on its drum's pad. Studio opens the files saved here too. A sound made with a fine-tune needs that fine-tune here too, and says so when it is missing.
 - **Kits** save all six pads as a folder of WAVs in `Music\Drumform\Kits`. Any folder of Drumform files loads as a kit.
 - Projects store the settings, not the audio, and render the kit again when they open.
 
@@ -102,6 +104,18 @@ Saved hits and kits go to your music folder. Everything else is in the settings 
 | Linux | `$XDG_DATA_HOME/Drumform`, or `~/.local/share/Drumform` when that is not set |
 
 Add `-DDRUMFORM_EMBED_DEV_PATHS=OFF` for builds you share. Development builds also look for models in this checkout, which puts its path in the binary.
+
+## Fine-tunes
+
+Drumform can learn the character of your own samples, one drum at a time. Training runs in Sebastien's Python project, and [his guide](https://github.com/sebastienlarivee/drumform/blob/main/training/README.md) explains it:
+
+```sh
+uv run --locked python training/finetune.py kick ./my-kicks kick-kit.safetensors --steps 100 --batch 4
+```
+
+The result is a 3 KB file that works here as it is, with any of the GGUF models. It renders as fast as the base model, and each pad can have its own. It sets the timbre of the body, so it does not change stereo width or long cymbal tails, and it replaces the style seed.
+
+The plug-in keeps fine-tunes in Drumform Studio's folder, so both see the same ones: `%LOCALAPPDATA%\drumform\kits` on Windows, and `~/.local/share/drumform/kits` or `$XDG_DATA_HOME/drumform/kits` elsewhere. Projects and saved hits store which fine-tune they use, not the file itself. To move one to another computer, take the file along.
 
 ## Speed
 
@@ -119,7 +133,7 @@ The first hit after starting takes a few seconds longer on Vulkan while it prepa
 
 ## Accuracy
 
-`drumform-parity` compares every stage with the Python engine, over 19 requests that cover each instrument, detail mode and tail. It needs a reference file, made in Drumform's environment with `python tools/reference.py refdata/reference.gguf`.
+`drumform-parity` compares every stage with the Python engine, over 21 requests that cover each instrument, detail mode and tail, and a fine-tune. It needs a reference file, made in Drumform's environment with `python tools/reference.py refdata/reference.gguf`.
 
 On the CPU with `f32` weights, finished hits differ from Python's by -82 dB or less. GPUs calculate in lower precision, and hits there differ by about -50 dB. Natural cymbal tails can end a few milliseconds apart.
 

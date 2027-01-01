@@ -72,6 +72,11 @@ std::filesystem::path applicationDataDirectory(const std::string& product) {
 }
 
 std::filesystem::path musicDirectory() { return knownFolder(FOLDERID_Music, "Music"); }
+
+std::filesystem::path studioKitDirectory() {
+  const auto data = environmentPath("LOCALAPPDATA");
+  return (data.empty() ? applicationDataDirectory("drumform") : data / "drumform") / "kits";
+}
 #else
 std::filesystem::path environmentPath(const char* name) {
   const char* value = std::getenv(name);
@@ -117,6 +122,11 @@ std::filesystem::path musicDirectory() {
   }
 #endif
   return home() / "Music";
+}
+
+std::filesystem::path studioKitDirectory() { // macOS too
+  const auto data = environmentPath("XDG_DATA_HOME");
+  return (data.empty() ? home() / ".local" / "share" : data) / "drumform" / "kits";
 }
 #endif
 

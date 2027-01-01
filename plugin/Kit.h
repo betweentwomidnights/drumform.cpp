@@ -18,16 +18,20 @@
 constexpr int PADS = DRUMFORM_INSTRUMENTS;
 constexpr int TAKES = 8; // kept per pad while it reloads
 
+using AdapterPtr = std::shared_ptr<const drumform_adapter>;
+
 // What a pad should sound like.
 struct PadRequest {
-  drumform_request settings{}; // its prompt pointer is unused
+  drumform_request settings{}; // its prompt and adapter pointers are unused
   std::string prompt;
+  AdapterPtr adapter;  // the fine-tune it uses
+  std::string missing; // why it cannot render, such as a fine-tune that is not on this computer
   // While a pad reloads, the worker keeps more takes of it ready and every strike plays another one.
   // Variation is how far they stray: at 0 the controls stay put and only the texture changes, and at
   // 1 each take is as new as a new seed.
   bool reload = false;
   double variation = 1;
-  // A request has three parts: the drum (its prompt and what a preset adds), the source (the seed and
+  // A request has three parts: the drum (its prompt, fine-tune and what a preset adds), the source (the seed and
   // frozen controls that make one take) and the window's sliders. Of those, the finish needs no network.
   bool sameDrum(const PadRequest& other) const;
   bool sameSource(const PadRequest& other) const;

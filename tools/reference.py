@@ -16,6 +16,8 @@ from drumform import CLASSES, Engine, starter
 from drumform.dsp import decode as synth
 from drumform.finish import continuation, sculpt, tuning
 from drumform.prompts import settings as cfg, timbre
+from drumform.weights import MANIFEST_SHA256
+from safetensors.numpy import save_file
 
 out = {}
 
@@ -42,6 +44,18 @@ CASES = [
     dict(instrument="perc", seed=61, prompt="djembe", amount=0.7),
     dict(instrument="perc", seed=62, prompt="caf\u00e9 \u92ed\u3044 b\u00eall, Madlib", suggest=1),
 ]
+# The same with a fine-tune. It is made up, as only the arithmetic matters here.
+TUNED = [
+    dict(instrument="snare", seed=71, prompt=""),
+    dict(instrument="snare", seed=72, prompt="dusty, lofi", tone=dict(air=-4)),
+]
+
+
+def fine_tune(path):
+    rng = np.random.default_rng(8)
+    tensors = dict(delta=0.03 * rng.standard_normal(704, dtype=np.float32), style=rng.standard_normal(64, dtype=np.float32))
+    tensors["style"][0] = 3.5  # clipped only when the prompt moves the timbre
+    save_file(tensors, path, metadata=dict(instrument="snare", base=MANIFEST_SHA256, method="tag-style-v1"))
 
 
 def units():
@@ -57,7 +71,11 @@ def units():
 def main(path):
     units()
     e = Engine(device="cpu", offline=True, threads=8)
-    for i, request in enumerate(CASES):
+    tuned = str(Path(path).with_name("snare.safetensors"))
+    fine_tune(tuned)
+    for i, request in enumerate(CASES + TUNED):
+        if i == len(CASES):
+            plain, e = e, Engine(device="cpu", offline=True, threads=8, adapter=("snare", tuned))
         tag = f"case{i}."
         d = cfg.settings(request)
         k = CLASSES.index(d["instrument"])
@@ -71,6 +89,10 @@ def main(path):
             style = timbre.sample(e.style_net, np.array([k]), p.z[None], [d["styleSeed"]])[0]
             style = (style + p.shift).clip(-3, 3) if p.shift.any() else style
             put(tag + "style", style)
+        if e.adapter:
+            style = e.adapter[1]
+            style = (style + p.shift).clip(-3, 3) if p.shift.any() else style
+            put(tag + "timbre", style)
         fields = e.core.draw(d["instrument"], d["seed"], controls=p.z, style=style, offset=p.offset, shift=p.shift)
         put(tag + "fields", fields)
         put(tag + "synth", synth.synthesize(e.core.codec.members[k], fields[..., :50], [d["seed"]], refine=True))
@@ -91,7 +113,8 @@ def main(path):
         put(tag + "sculpted", source.T)
         final, _ = tuning.audition(source, d["semitones"], keep_envelope=d["keep_envelope"])
         put(tag + "final", final.T)
-        print(i, request, flush=True)
+        print(i, ascii(request), flush=True)
+    e = plain
     for i in (0, 4):
         rng = np.random.default_rng(3)
         x = torch.from_numpy(rng.standard_normal((1, 256, 52), dtype=np.float32))

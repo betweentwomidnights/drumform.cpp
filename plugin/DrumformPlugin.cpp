@@ -22,8 +22,8 @@ constexpr bool hostedPlugin = true;
 #else
 constexpr bool hostedPlugin = false;
 #endif
-constexpr int stateVersion = 2;
-enum Tags { kStatus = 1, kProgress, kModelButton, kDownload, kDeviceChoice, kPrompt, kPrevious, kSeed, kWave, kSave, kNotes, kAbout, kDicePanel, kKitPanel,
+constexpr int stateVersion = 3;
+enum Tags { kStatus = 1, kProgress, kModelButton, kDownload, kDeviceChoice, kPrompt, kFineTune, kPrevious, kSeed, kWave, kSave, kNotes, kAbout, kDicePanel, kKitPanel,
             kPadTags, kPadReload = kPadTags + PADS, kTuneTo = kPadReload + PADS, kPadControls };
 
 constexpr const char* padNotes[PADS] = {"C1", "D1", "D#1", "F#1", "C#2", "A1"}; // with middle C as C3
@@ -396,6 +396,9 @@ PadRequest Drumform::request(int pad) const {
     r.pinned = sound.pinned;
     std::copy(sound.pinTimes.begin(), sound.pinTimes.end(), r.pin_times);
     std::copy(sound.pinLevels.begin(), sound.pinLevels.end(), r.pin_levels);
+    q.adapter = sound.adapter;
+    if (!sound.fineTune.empty() && !sound.adapter)
+      q.missing = "this sound needs the fine-tune " + (sound.fineTuneName.empty() ? sound.fineTune.substr(0, 12) : sound.fineTuneName) + ". drop its .safetensors file here.";
   }
   q.reload = GetParam(kReload + pad)->Bool();
   q.variation = GetParam(kVariation + pad)->Value() / 100;
@@ -555,6 +558,9 @@ void Drumform::resetControls() {
     Sound plain;
     plain.prompt = sound.prompt;
     plain.seed = sound.seed;
+    plain.fineTune = sound.fineTune;
+    plain.fineTuneName = sound.fineTuneName;
+    plain.adapter = sound.adapter;
     sound = plain;
   }
   showPad();
@@ -575,6 +581,8 @@ PadPreset Drumform::preset(int pad) const {
   PadPreset p;
   p.request = request(pad);
   p.level = GetParam(param(pad, kLevel))->Value();
+  p.fineTune = pads_[pad].sound.fineTune;
+  p.fineTuneName = pads_[pad].sound.fineTuneName;
   return p;
 }
 
@@ -587,6 +595,8 @@ void Drumform::load(const PadPreset& preset) {
   sound.prompt = preset.request.prompt;
   sound.seed = r.seed;
   sound.styleSeed = r.style_seed;
+  sound.fineTune = preset.fineTune;
+  sound.fineTuneName = preset.fineTuneName;
   sound.dips = r.dips;
   sound.pinned = r.pinned;
   std::copy_n(r.pin_times, 3, sound.pinTimes.begin());
@@ -619,8 +629,11 @@ void Drumform::load(const PadPreset& preset) {
     setParam(param(pad, kLevel), preset.level);
     setParam(kVariation + pad, preset.request.variation * 100);
   }
-  std::lock_guard<std::mutex> lock(padsMutex_);
-  pads_[pad].sound = sound;
+  {
+    std::lock_guard<std::mutex> lock(padsMutex_);
+    pads_[pad].sound = sound;
+  }
+  findFineTunes();
 }
 
 void Drumform::openFiles(const std::vector<std::string>& paths) {
@@ -631,6 +644,12 @@ void Drumform::openFiles(const std::vector<std::string>& paths) {
       std::error_code error;
       if (fs::is_directory(fs::u8path(path), error)) {
         for (const auto& preset : readKit(path)) load(preset), opened++;
+      } else if (fs::u8path(path).extension() == ".safetensors") {
+        const auto tune = addFineTune(plug::utf8(plug::studioKitDirectory()), path);
+        last = drumform_adapter_instrument(tune.adapter.get());
+        useFineTune(last, tune);
+        findFineTunes();
+        opened++;
       } else {
         const auto preset = readPreset(path);
         load(preset);
@@ -677,6 +696,65 @@ void Drumform::saveKitAs(const std::string& typed) {
     notice_ = problem.what();
     problem_ = true;
   }
+}
+
+// ---- fine-tunes ----
+
+void Drumform::useFineTune(int pad, const FineTune& tune) {
+  remember(pad, false);
+  std::lock_guard<std::mutex> lock(padsMutex_);
+  auto& sound = pads_[pad].sound;
+  sound.adapter = tune.adapter;
+  sound.fineTune = tune.adapter ? drumform_adapter_id(tune.adapter.get()) : "";
+  sound.fineTuneName = tune.name;
+  if (tune.adapter) sound.styleSeed = -1; // it has its own timbre
+}
+
+void Drumform::findFineTunes() {
+  const auto lost = [](const Pad& pad) { return !pad.sound.fineTune.empty() && !pad.sound.adapter; };
+  if (std::none_of(pads_.begin(), pads_.end(), lost)) return;
+  try {
+    const auto found = fineTunes(plug::utf8(plug::studioKitDirectory()));
+    std::lock_guard<std::mutex> lock(padsMutex_);
+    for (auto& pad : pads_)
+      for (const auto& tune : found)
+        if (lost(pad) && pad.sound.fineTune == drumform_adapter_id(tune.adapter.get())) pad.sound.adapter = tune.adapter, pad.sound.fineTuneName = tune.name;
+  } catch (const std::exception&) {
+    // The pad says what it needs.
+  }
+}
+
+void Drumform::fineTuneMenu(IPopupMenu& menu) {
+  listed_.clear();
+  try {
+    for (auto& tune : fineTunes(plug::utf8(plug::studioKitDirectory())))
+      if (drumform_adapter_instrument(tune.adapter.get()) == selected_) listed_.push_back(std::move(tune));
+  } catch (const std::exception&) {
+    // None, then.
+  }
+  const auto& current = pads_[selected_].sound.fineTune;
+  const auto add = [&](const char* name, bool checked) { menu.AddItem(name, -1, checked ? IPopupMenu::Item::kChecked : IPopupMenu::Item::kNoFlags); };
+  add("no fine-tune", current.empty());
+  for (const auto& tune : listed_) add(tune.name.c_str(), current == drumform_adapter_id(tune.adapter.get()));
+  menu.AddSeparator();
+  menu.AddItem("add a file...");
+  menu.AddItem("open the folder");
+}
+
+void Drumform::chooseFineTune(int item) {
+  const int count = static_cast<int>(listed_.size());
+  if (item <= count) {
+    useFineTune(selected_, item ? listed_[item - 1] : FineTune{});
+    findFineTunes();
+    notice_.clear();
+    audition_ = selected_;
+    showPad();
+  } else if (item == count + 2) {
+    WDL_String name, path;
+    GetUI()->PromptForFile(name, path, EFileAction::Open, "safetensors", [this](const WDL_String& chosen, const WDL_String&) {
+      if (chosen.GetLength()) openFiles({chosen.Get()});
+    });
+  } else if (item == count + 3) openFolder(plug::utf8(plug::studioKitDirectory()));
 }
 
 // ---- the dice's lists ----
@@ -841,9 +919,11 @@ void Drumform::layout(IGraphics& graphics) {
     g->AttachControl(at(column(76, 96, PADS, pad), new PadControl(pad, [this](int p) { selectPad(p); chosen_ = std::chrono::steady_clock::now(); clicked_ |= 1u << p; }, dropped)), kPadTags + pad);
 
   // The selected pad.
-  g->AttachControl(at(IRECT(left, 184, right - 304, 216), new TextField("", "describe the sound, or leave it to the seed", 240,
+  g->AttachControl(at(IRECT(left, 184, right - 404, 216), new TextField("", "describe the sound, or leave it to the seed", 240,
                                                                         [this](const char* text) { setSound(text, pads_[selected_].sound.seed); })), kPrompt)
       ->SetTooltip("Materials, rooms, genres, machines, moods. Press enter to hear it.");
+  g->AttachControl(at(IRECT(right - 396, 184, right - 304, 216), new MenuButton([this](IPopupMenu& menu) { fineTuneMenu(menu); }, [this](int item) { chooseFineTune(item); }, 11.f)), kFineTune)
+      ->SetTooltip("Use a fine-tune for this drum, made with Drumform's training script. You can also drop its .safetensors file on the window.");
   g->AttachControl(at(IRECT(right - 296, 184, right - 264, 216), new Button([this](IControl*) { rollPrompt(); }, "", Button::Icon::dice)))
       ->SetTooltip("A prompt idea for this drum. The seed stays the same.");
   g->AttachControl(at(IRECT(right - 256, 184, right - 224, 216), new Button([open](IControl*) { open(kDicePanel); }, "...")))
@@ -1046,6 +1126,9 @@ void Drumform::showPad() { // after a change to the selection, its seed or a res
   };
   show(kPrompt, pad.sound.prompt);
   show(kSeed, std::to_string(pad.sound.seed));
+  auto* tune = static_cast<ui::MenuButton*>(g->GetControlWithTag(kFineTune));
+  tune->SetLabel(pad.sound.fineTune.empty() ? "fine-tune" : pad.sound.fineTuneName.empty() ? "missing" : pad.sound.fineTuneName.c_str());
+  tune->SetActive(!pad.sound.fineTune.empty());
   g->GetControlWithTag(kPrevious)->SetDisabled(pad.history.empty());
   for (int i = 0; i < PADS; i++)
     g->ForControlInGroup(("pad" + std::to_string(i)).c_str(), [&](IControl* control) { control->Hide(i != selected_); });
@@ -1248,7 +1331,7 @@ void Drumform::ProcessBlock(sample**, sample** outputs, int frames) {
 
 // ---- state ----
 
-// Version 1 had only a prompt and seed for each pad, and the parameters before kReload.
+// Version 1 had only a prompt and seed for each pad, and the parameters before kReload. Version 2 had no fine-tunes.
 bool Drumform::SerializeState(IByteChunk& chunk) const {
   std::lock_guard<std::mutex> lock(padsMutex_);
   const int count = kParams;
@@ -1268,6 +1351,8 @@ bool Drumform::SerializeState(IByteChunk& chunk) const {
     chunk.Put(&target);
     chunk.Put(&s.pinTimes);
     chunk.Put(&s.pinLevels);
+    chunk.PutStr(s.fineTune.c_str());
+    chunk.PutStr(s.fineTuneName.c_str());
   }
   chunk.Put(&count);
   return SerializeParams(chunk);
@@ -1300,6 +1385,11 @@ int Drumform::UnserializeState(const IByteChunk& chunk, int startPos) {
     if (target > 0) missing[kPitchTarget] = target;
     get(s.pinTimes);
     get(s.pinLevels);
+    if (version < 3) continue;
+    for (auto* field : {&s.fineTune, &s.fineTuneName}) {
+      if (position >= 0) position = chunk.GetStr(text, position);
+      *field = text.Get();
+    }
   }
   if (version > 1) get(count);
   if (position < 0 || count < 0 || count > kParams) return -1;
@@ -1307,6 +1397,7 @@ int Drumform::UnserializeState(const IByteChunk& chunk, int startPos) {
     std::lock_guard<std::mutex> lock(padsMutex_);
     pads_ = std::move(pads);
   }
+  findFineTunes();
   selected_ = std::clamp(selected, 0, PADS - 1);
   for (int id = 0; id < kParams; id++) {
     double value = missing[id];

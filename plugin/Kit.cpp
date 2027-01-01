@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <map>
 
 #if defined(_WIN32) && defined(DRUMFORM_PLUGIN_VULKAN)
@@ -18,6 +19,8 @@
 bool PadRequest::sameDrum(const PadRequest& o) const {
   const auto &a = settings, &b = o.settings;
   if (a.pinned && !(std::equal(a.pin_times, a.pin_times + 3, b.pin_times) && std::equal(a.pin_levels, a.pin_levels + 4, b.pin_levels))) return false;
+  const auto id = [](const PadRequest& r) { return r.adapter ? drumform_adapter_id(r.adapter.get()) : ""; };
+  if (std::strcmp(id(*this), id(o)) || missing != o.missing) return false;
   return prompt == o.prompt && a.instrument == b.instrument && a.style_seed == b.style_seed &&
          a.dips == b.dips && a.pinned == b.pinned;
 }
@@ -41,6 +44,14 @@ static constexpr int MOVING = 3; // takes to keep while sliders move, so that no
 std::unique_lock<std::recursive_timed_mutex> graphicsTurn() {
   static std::recursive_timed_mutex mutex;
   return std::unique_lock<std::recursive_timed_mutex>(mutex, std::chrono::seconds(5));
+}
+
+// A request as the engine takes it. It points into `request`.
+static drumform_request settingsOf(const PadRequest& request) {
+  auto settings = request.settings;
+  settings.prompt = request.prompt.c_str();
+  settings.adapter = request.adapter.get();
+  return settings;
 }
 
 static HitPtr wrap(const drumform_hit* hit) {
@@ -423,10 +434,10 @@ void Kit::run() {
     };
     char error[512] = "";
     HitPtr hit;
-    for (int attempt = 0; attempt < (extra ? 2 : 1) && !hit; attempt++) {
+    if (!request.missing.empty()) std::snprintf(error, sizeof(error), "%s", request.missing.c_str());
+    for (int attempt = 0; attempt < (extra ? 2 : 1) && !hit && request.missing.empty(); attempt++) {
       if (attempt) request = steady; // three stray times can be impossible together
-      auto settings = request.settings;
-      settings.prompt = request.prompt.c_str();
+      const auto settings = settingsOf(request);
       std::lock_guard<std::mutex> turn(engine->mutex);
       hit = wrap(drumform_render(engine->engine, &settings, cancel, &watch, error, sizeof(error)));
       if (!hit && cancel(&watch)) break;
@@ -473,8 +484,7 @@ void Kit::polish() {
     std::copy_n(wanted.timing, 3, request.settings.timing);
     std::copy_n(wanted.tone, 4, request.settings.tone);
     lock.unlock();
-    auto settings = request.settings;
-    settings.prompt = request.prompt.c_str();
+    const auto settings = settingsOf(request);
     const auto hit = wrap(drumform_refinish(from->hit.get(), &settings, nullptr, 0));
     const auto sample = hit ? convert(hit, request, from->rate) : nullptr;
     lock.lock();

@@ -19,8 +19,9 @@ struct Json {
 Json parse_json(const std::string& text); // throws std::runtime_error
 
 struct Preset {
-    drumform_request request; // its prompt pointer is unused
+    drumform_request request; // its prompt and adapter pointers are unused
     std::string prompt, model;
+    std::string adapter; // the id of the fine-tune it needs, or empty
     Json json;
 };
 // Reads a preset JSON or a tagged WAV. Throws with a message for the user.
