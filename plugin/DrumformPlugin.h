@@ -1,6 +1,6 @@
 #pragma once
 #include "IPlug_include_in_plug_hdr.h"
-#include "Kit.h"
+#include "Files.h"
 
 #include <filesystem>
 
@@ -11,7 +11,7 @@ enum PadParam {
   kDetail = kControls + 11, kTail,
   kTiming, kLevel = kTiming + 3, kTone, kPadParams = kTone + 4
 };
-enum Params { kDevice, kPads, kParams = kPads + PADS * kPadParams };
+enum Params { kDevice, kPads, kReload = kPads + PADS * kPadParams, kVariation = kReload + PADS, kOneDrum = kVariation + PADS, kParams };
 
 namespace iplug::igraphics { class IPopupMenu; }
 
@@ -34,8 +34,29 @@ private:
   void showPad();
   void updateWindow(iplug::igraphics::IGraphics& graphics);
 
+  // What a pad plays, apart from its parameters.
+  struct Sound {
+    std::string prompt;
+    uint32_t seed = 0;
+    // These come from presets and from takes of a reloading pad. They have no control in the window.
+    bool frozen = false;
+    std::array<float, DRUMFORM_CONTROLS> base{};
+    int64_t styleSeed = -1;
+    double hz = 0;
+    bool keepEnvelope = false, dips = true, pinned = false;
+    std::array<double, 3> pinTimes{};
+    std::array<double, 4> pinLevels{};
+  };
+  struct Past {
+    Sound sound;
+    std::vector<double> params; // only when the next sound changed them
+  };
+
   PadRequest request(int pad) const;
   void publish();
+  void followTakes();
+  void remember(int pad, bool params);
+  void setParam(int id, double value);
   void selectPad(int pad);
   void setSound(std::string prompt, uint32_t seed); // for the selected pad, and plays it once rendered
   void rollPrompt();
@@ -43,30 +64,41 @@ private:
   void previousSound();
   void resetControls();
 
+  void load(const PadPreset& preset);
+  void openFiles(const std::vector<std::string>& paths); // presets, tagged WAVs or kit folders
+  void chooseFile();
+  void saveKitAs(const std::string& name);
+  PadPreset preset(int pad) const;
+
+  DiceList dice(); // the chosen list, as it is on disk now
+  void chooseDice(const std::string& name);
+  void editDice(const std::function<void(DiceList&)>& edit);
+
   void findModel();
   void configureKit();
   void chooseModel();
 
-  std::string outputFolder() const;
+  std::string outputFolder(const char* inside = nullptr) const;
   std::string savedFile(int pad); // writes the hit once
-  void openOutputFolder();
+  void openOutputFolder(const char* inside = nullptr);
 
   struct Pad {
-    std::string prompt;
-    uint32_t seed = 0;
-    std::vector<std::pair<std::string, uint32_t>> history; // for the back button
-    std::vector<int> deck; // ideas the dice has left
+    Sound sound;
+    std::vector<Past> history;              // for the back button
+    std::vector<std::string> deck, deckFrom; // prompts the dice has left, and the list they came from
     HitPtr saved;
     std::string savedPath;
   };
   std::array<Pad, PADS> pads_;
   mutable std::mutex padsMutex_; // prompts and seeds: an offline render reads them on the audio thread
   std::array<HitPtr, PADS> shown_;
-  int selected_ = 0;
+  std::atomic<int> selected_{0};
   std::unique_lock<std::recursive_timed_mutex> opening_;
   int audition_ = -1; // a pad to play when its render is done
   std::filesystem::path model_;
   std::string notice_;
+  bool problem_ = false; // the notice is about something that failed
+  std::string diceName_; // empty for the built-in list
   Kit kit_;
 
   // Notes from the window, as a bit per pad. Hosts send theirs through ProcessMidiMsg.
@@ -82,7 +114,7 @@ private:
     float gain = 0, fade = 1, fadeStep = 0;
   };
   void strike(int pad, float velocity, int offset);
-  std::array<SamplePtr, PADS> samples_;
+  Takes takes_;
   std::array<Voice, 24> voices_;
   iplug::IMidiQueue midi_;
 };

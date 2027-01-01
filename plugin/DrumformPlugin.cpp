@@ -2,7 +2,7 @@
 #include "IPlug_include_in_plug_src.h"
 #include "IControls.h"
 #include "Controls.h"
-#include "Ideas.h"
+#include "ListPanel.h"
 #include "Platform.h"
 
 #include <chrono>
@@ -21,8 +21,9 @@ constexpr bool hostedPlugin = true;
 #else
 constexpr bool hostedPlugin = false;
 #endif
-constexpr int stateVersion = 1;
-enum Tags { kStatus = 1, kModelButton, kPrompt, kPrevious, kSeed, kDice, kWave, kSave, kNotes, kAbout, kPadTags, kPadControls = kPadTags + PADS };
+constexpr int stateVersion = 2;
+enum Tags { kStatus = 1, kModelButton, kPrompt, kPrevious, kSeed, kWave, kSave, kNotes, kAbout, kDicePanel, kKitPanel,
+            kPadTags, kPadReload = kPadTags + PADS, kPadControls = kPadReload + PADS };
 
 constexpr const char* padNotes[PADS] = {"C1", "D1", "D#1", "F#1", "C#2", "A1"}; // with middle C as C3
 constexpr int knobs[11] = {DRUMFORM_ATTACK, DRUMFORM_BODY, DRUMFORM_DECAY, DRUMFORM_BASS, DRUMFORM_LOW_MID, DRUMFORM_UPPER_MID,
@@ -51,6 +52,13 @@ int padForNote(int note) {
 }
 
 fs::path modelPointer() { return plug::applicationDataDirectory(PLUG_NAME) / "model.txt"; }
+fs::path dicePointer() { return plug::applicationDataDirectory(PLUG_NAME) / "dice.txt"; }
+std::string firstLine(const fs::path& path) {
+  std::ifstream file(path);
+  std::string line;
+  std::getline(file, line);
+  return line;
+}
 
 // Layout, in points.
 constexpr float left = 24, right = PLUG_WIDTH - 24, gutter = 12;
@@ -82,14 +90,62 @@ void drawOutline(IGraphics& g, const IRECT& area, const std::vector<float>& peak
   }
 }
 
-// A pad: click to play and select it.
-class PadControl : public IControl {
+using Dropped = std::function<void(const std::vector<std::string>&)>;
+
+// Takes files dropped between the other controls.
+class DropTarget : public IControl {
 public:
-  PadControl(int pad, std::function<void(int)> strike) : IControl(IRECT()), pad_(pad), strike_(std::move(strike)) {}
+  DropTarget(const IRECT& bounds, Dropped dropped) : IControl(bounds), dropped_(std::move(dropped)) {}
+  void Draw(IGraphics&) override {}
+  void OnDrop(const char* path) override { dropped_({path}); }
+  void OnDropMultiple(const std::vector<const char*>& paths) override { dropped_({paths.begin(), paths.end()}); }
+
+private:
+  Dropped dropped_;
+};
+
+// A switch for a parameter. The reload switch has dots for the takes that are ready.
+class Switch : public IControl {
+public:
+  Switch(int param, const char* label, bool dots) : IControl(IRECT(), param), label_(label), dots_(dots) {}
+  void setReady(int ready) {
+    if (ready == ready_) return;
+    ready_ = ready;
+    SetDirty(false);
+  }
+  void Draw(IGraphics& g) override {
+    const bool on = GetValue() > .5, filled = on || GetMouseIsOver();
+    g.FillRoundRect(filled ? ui::Red() : ui::ButtonFill(), mRECT, ui::corner);
+    g.DrawRoundRect(ui::Red(), mRECT, ui::corner);
+    const auto line = mRECT.GetReducedFromLeft(10).GetReducedFromRight(10);
+    g.DrawText(ui::Label(11.f, filled ? COLOR_BLACK : COLOR_WHITE, on && dots_ ? EAlign::Near : EAlign::Center), label_, line);
+    if (!on || !dots_) return;
+    for (int i = 0; i < TAKES - 1; i++) {
+      const float x = line.R - 2 - (TAKES - 2 - i) * 8;
+      if (i < ready_) g.FillCircle(COLOR_BLACK, x, line.MH(), 2.5f);
+      else g.DrawCircle(COLOR_BLACK, x, line.MH(), 2.f);
+    }
+  }
+  void OnMouseDown(float, float, const IMouseMod& mod) override {
+    if (!mod.L) return;
+    SetValue(GetValue() > .5 ? 0 : 1);
+    SetDirty(true);
+  }
+
+private:
+  const char* label_;
+  bool dots_;
+  int ready_ = 0;
+};
+
+// A pad: click to play and select it.
+class PadControl : public DropTarget {
+public:
+  PadControl(int pad, std::function<void(int)> strike, Dropped dropped) : DropTarget(IRECT(), std::move(dropped)), pad_(pad), strike_(std::move(strike)) {}
   void setHit(const drumform_hit* hit) { peaks_ = hit ? outline(*hit, 40) : std::vector<float>{}; SetDirty(false); }
-  void setLook(bool selected, bool busy, bool failed) {
-    if (selected == selected_ && busy == busy_ && failed == failed_) return;
-    selected_ = selected, busy_ = busy, failed_ = failed;
+  void setLook(bool selected, bool busy, bool failed, bool reloads, bool oneDrum) {
+    if (selected == selected_ && busy == busy_ && failed == failed_ && reloads == reloads_ && oneDrum == oneDrum_) return;
+    selected_ = selected, busy_ = busy, failed_ = failed, reloads_ = reloads, oneDrum_ = oneDrum;
     SetDirty(false);
   }
   void flash() { flash_ = 1; SetDirty(false); }
@@ -104,8 +160,10 @@ public:
     g.DrawRoundRect(selected_ || GetMouseIsOver() ? ui::Red() : ui::Frame(), mRECT, ui::corner, nullptr, selected_ ? 2.f : 1.f);
     const auto inner = mRECT.GetPadded(-9.f);
     const auto top = inner.GetFromTop(18.f);
-    g.DrawText(ui::Label(13.f, COLOR_WHITE), drumform_instrument_name(pad_), top);
-    g.DrawText(ui::Label(10.f, ui::TextFaint(), EAlign::Far), padNotes[pad_], top);
+    const bool off = oneDrum_ && !selected_;
+    g.DrawText(ui::Label(13.f, off ? ui::TextFaint() : COLOR_WHITE), drumform_instrument_name(pad_), top);
+    g.DrawText(ui::Label(10.f, ui::TextFaint(), EAlign::Far), !oneDrum_ ? padNotes[pad_] : selected_ ? "any note" : "", top);
+    if (reloads_ && !off) g.FillCircle(ui::Red(), top.R - (oneDrum_ ? 56 : 32), top.MH(), 3.f);
     drawOutline(g, inner.GetReducedFromTop(26.f), peaks_, busy_ ? ui::TextFaint() : selected_ ? ui::Red() : ui::TextDim());
     if (peaks_.empty() || failed_)
       g.DrawText(ui::Label(11.f, failed_ ? ui::Red() : ui::TextFaint(), EAlign::Center), failed_ ? "failed" : busy_ ? "waiting" : "", inner.GetReducedFromTop(26.f));
@@ -116,15 +174,15 @@ private:
   int pad_;
   std::function<void(int)> strike_;
   std::vector<float> peaks_;
-  bool selected_ = false, busy_ = false, failed_ = false;
+  bool selected_ = false, busy_ = false, failed_ = false, reloads_ = false, oneDrum_ = false;
   float flash_ = 0;
 };
 
 // The selected hit. Click to hear it, drag to take the WAV to a track or folder.
-class WaveControl : public IControl {
+class WaveControl : public DropTarget {
 public:
-  WaveControl(std::function<void()> play, std::function<std::string()> file)
-      : IControl(IRECT()), play_(std::move(play)), file_(std::move(file)) {}
+  WaveControl(std::function<void()> play, std::function<std::string()> file, Dropped dropped)
+      : DropTarget(IRECT(), std::move(dropped)), play_(std::move(play)), file_(std::move(file)) {}
   void setHit(const drumform_hit* hit) {
     peaks_ = hit ? outline(*hit, static_cast<int>(mRECT.W() / 3)) : std::vector<float>{};
     seconds_ = hit ? hit->frames / static_cast<double>(DRUMFORM_RATE) : 0;
@@ -246,8 +304,8 @@ Drumform::Drumform(const InstanceInfo& info) : Plugin(info, MakeConfig(kParams, 
   for (int pad = 0; pad < PADS; pad++) {
     drumform_request r;
     drumform_starter(&r, pad);
-    pads_[pad].prompt = r.prompt;
-    pads_[pad].seed = r.seed;
+    pads_[pad].sound.prompt = r.prompt;
+    pads_[pad].sound.seed = r.seed;
     std::string name = drumform_instrument_name(pad);
     name[0] = static_cast<char>(std::toupper(name[0]));
     const auto named = [&](const char* text) { return name + " " + text; };
@@ -268,8 +326,16 @@ Drumform::Drumform(const InstanceInfo& info) : Plugin(info, MakeConfig(kParams, 
     for (int i = 0; i < 3; i++) GetParam(param(pad, kTiming + i))->InitDouble(named(times[i]).c_str(), 0, -50, 100, 1, "%");
     for (int i = 0; i < 4; i++) GetParam(param(pad, kTone + i))->InitDouble(named(tones[i]).c_str(), 0, -12, 12, .5, "dB");
     GetParam(param(pad, kLevel))->InitDouble(named("level").c_str(), 0, -40, 6, .5, "dB");
+    GetParam(kReload + pad)->InitBool(named("reload").c_str(), false);
+    GetParam(kVariation + pad)->InitDouble(named("variation").c_str(), 100, 0, 100, 1, "%");
   }
+  GetParam(kOneDrum)->InitBool("One drum", false);
   findModel();
+  try {
+    diceName_ = firstLine(dicePointer());
+  } catch (const std::exception&) {
+    // The built-in list, then.
+  }
   mMakeGraphicsFunc = [this] { // the window starts OpenGL between here and OnUIOpen
     opening_ = graphicsTurn();
     return MakeGraphics(*this, PLUG_WIDTH, PLUG_HEIGHT, PLUG_FPS, 1.f);
@@ -286,12 +352,24 @@ PadRequest Drumform::request(int pad) const {
   drumform_defaults(&r, pad);
   {
     std::lock_guard<std::mutex> lock(padsMutex_);
-    q.prompt = pads_[pad].prompt;
-    r.seed = pads_[pad].seed;
+    const auto& sound = pads_[pad].sound;
+    q.prompt = sound.prompt;
+    r.seed = sound.seed;
+    r.style_seed = sound.styleSeed;
+    r.hz = sound.hz;
+    r.keep_envelope = sound.keepEnvelope;
+    r.dips = sound.dips;
+    r.frozen = sound.frozen;
+    std::copy(sound.base.begin(), sound.base.end(), r.base);
+    r.pinned = sound.pinned;
+    std::copy(sound.pinTimes.begin(), sound.pinTimes.end(), r.pin_times);
+    std::copy(sound.pinLevels.begin(), sound.pinLevels.end(), r.pin_levels);
   }
+  q.reload = GetParam(kReload + pad)->Bool();
+  q.variation = GetParam(kVariation + pad)->Value() / 100;
   r.amount = value(kAmount) / 100;
   r.suggest = value(kSuggest) / 100;
-  r.width = value(kWidth) < .3 ? 0 : value(kWidth) / 100;
+  r.width = value(kWidth) < .299 ? 0 : std::clamp(value(kWidth) / 100, .003, .4);
   r.semitones = value(kTranspose);
   for (int i = 0; i < 11; i++)
     if (const double v = value(kControls + i); v > -3.05) {
@@ -303,23 +381,71 @@ PadRequest Drumform::request(int pad) const {
   if (pad == DRUMFORM_CYMBAL) r.tail = GetParam(param(pad, kTail))->Int();
   for (int i = 0; i < 3; i++) r.timing[i] = value(kTiming + i);
   for (int i = 0; i < 4; i++) r.tone[i] = value(kTone + i);
+  if (r.semitones || r.held >> DRUMFORM_PITCH & 1) r.hz = 0; // the later choice wins
   return q;
 }
 
 void Drumform::publish() {
+  kit_.select(selected_, GetParam(kOneDrum)->Bool());
   for (int pad = 0; pad < PADS; pad++) kit_.set(pad, request(pad));
+}
+
+// While a pad reloads, its sound is the take it played last. Switching reload off keeps that one.
+void Drumform::followTakes() {
+  for (int i = 0; i < PADS; i++) {
+    const auto take = kit_.heard(i);
+    if (!take) continue;
+    const auto& r = take->request.settings;
+    auto& sound = pads_[i].sound;
+    if (sound.seed == r.seed && sound.frozen == (r.frozen != 0) && (!r.frozen || std::equal(sound.base.begin(), sound.base.end(), r.base))) continue;
+    remember(i, false);
+    {
+      std::lock_guard<std::mutex> lock(padsMutex_);
+      sound.seed = r.seed;
+      sound.frozen = r.frozen != 0;
+      std::copy_n(r.base, DRUMFORM_CONTROLS, sound.base.begin());
+    }
+    if (auto* g = GetUI(); g && i == selected_ && g->GetControlWithTag(kNotes)) {
+      auto* seed = static_cast<ui::TextField*>(g->GetControlWithTag(kSeed));
+      seed->SetStr(std::to_string(sound.seed).c_str());
+      seed->SetDirty(false);
+      g->GetControlWithTag(kPrevious)->SetDisabled(false);
+    }
+  }
+}
+
+void Drumform::remember(int index, bool params) {
+  auto& pad = pads_[index];
+  Past past{pad.sound, {}};
+  if (params) {
+    for (int i = 0; i < kPadParams; i++) past.params.push_back(GetParam(param(index, i))->Value());
+    for (const int id : {kReload + index, kVariation + index}) past.params.push_back(GetParam(id)->Value());
+  }
+  pad.history.push_back(std::move(past));
+  if (pad.history.size() > 200) pad.history.erase(pad.history.begin());
+}
+
+void Drumform::setParam(int id, double value) {
+  auto* target = GetParam(id);
+  const double normalized = target->ToNormalized(std::clamp(value, target->GetMin(), target->GetMax()));
+  if (std::abs(normalized - target->GetNormalized()) < 1e-12) return;
+  BeginInformHostOfParamChangeFromUI(id);
+  SendParameterValueFromUI(id, normalized);
+  EndInformHostOfParamChangeFromUI(id);
+  if (auto* g = GetUI()) g->ForControlWithParam(id, [&](IControl* c) { c->SetValueFromDelegate(normalized); });
 }
 
 void Drumform::setSound(std::string prompt, uint32_t seed) {
   auto& pad = pads_[selected_];
   audition_ = selected_;
   notice_.clear();
-  if (prompt == pad.prompt && seed == pad.seed) return;
-  pad.history.emplace_back(pad.prompt, pad.seed);
+  if (prompt == pad.sound.prompt && seed == pad.sound.seed) return;
+  remember(selected_, false);
   {
     std::lock_guard<std::mutex> lock(padsMutex_);
-    pad.prompt = std::move(prompt);
-    pad.seed = seed;
+    pad.sound.prompt = std::move(prompt);
+    pad.sound.seed = seed;
+    pad.sound.frozen = false; // that belonged to the take before
   }
   showPad();
 }
@@ -329,43 +455,208 @@ static std::mt19937& random() {
   return generator;
 }
 
-// Every idea for this pad comes up once before any repeats. The seed stays, so the prompt is the only change.
+// Every prompt for this pad comes up once before any repeats. The seed stays, so the prompt is the only change.
 void Drumform::rollPrompt() {
   auto& pad = pads_[selected_];
-  const auto& list = ideas(selected_);
-  for (;;) {
+  const auto list = dice()[selected_];
+  if (list != pad.deckFrom) pad.deck.clear(), pad.deckFrom = list;
+  for (int round = 0; round < 2; round++) {
     if (pad.deck.empty()) {
-      for (int i = 0; i < static_cast<int>(list.size()); i++) pad.deck.push_back(i);
+      pad.deck = list;
       std::shuffle(pad.deck.begin(), pad.deck.end(), random());
     }
-    const std::string prompt = list[pad.deck.back()];
-    pad.deck.pop_back();
-    if (prompt == pad.prompt) continue;
-    setSound(prompt, pad.seed);
-    return;
+    while (!pad.deck.empty()) {
+      const std::string prompt = pad.deck.back();
+      pad.deck.pop_back();
+      if (prompt == pad.sound.prompt) continue;
+      setSound(prompt, pad.sound.seed);
+      return;
+    }
   }
+  notice_ = "the dice has no other prompts for this drum. add some with the ... button.";
+  problem_ = false;
 }
 void Drumform::rollSeed() {
-  setSound(pads_[selected_].prompt, std::uniform_int_distribution<uint32_t>(0, 9999999)(random()));
+  setSound(pads_[selected_].sound.prompt, std::uniform_int_distribution<uint32_t>(0, 9999999)(random()));
 }
 void Drumform::previousSound() {
   auto& pad = pads_[selected_];
   if (pad.history.empty()) return;
+  const auto past = std::move(pad.history.back());
+  pad.history.pop_back();
   {
     std::lock_guard<std::mutex> lock(padsMutex_);
-    std::tie(pad.prompt, pad.seed) = pad.history.back();
+    pad.sound = past.sound;
   }
-  pad.history.pop_back();
+  setParam(kReload + selected_, 0); // or the next strike would leave it again
+  if (!past.params.empty()) {
+    for (int i = 0; i < kPadParams; i++) setParam(param(selected_, i), past.params[i]);
+    setParam(kReload + selected_, past.params[kPadParams]);
+    setParam(kVariation + selected_, past.params[kPadParams + 1]);
+  }
   audition_ = selected_;
   showPad();
 }
 void Drumform::resetControls() {
+  for (int i = 0; i < 11; i++) setParam(param(selected_, kControls + i), automatic);
+  {
+    std::lock_guard<std::mutex> lock(padsMutex_);
+    auto& sound = pads_[selected_].sound;
+    Sound plain;
+    plain.prompt = sound.prompt;
+    plain.seed = sound.seed;
+    sound = plain;
+  }
+  showPad();
+}
+
+// ---- presets and kits ----
+
+PadPreset Drumform::preset(int pad) const {
+  PadPreset p;
+  p.request = request(pad);
+  p.level = GetParam(param(pad, kLevel))->Value();
+  return p;
+}
+
+// Puts a preset on its drum's pad.
+void Drumform::load(const PadPreset& preset) {
+  const auto& r = preset.request.settings;
+  const int pad = r.instrument;
+  remember(pad, true);
+  Sound sound;
+  sound.prompt = preset.request.prompt;
+  sound.seed = r.seed;
+  sound.styleSeed = r.style_seed;
+  sound.hz = r.hz;
+  sound.keepEnvelope = r.keep_envelope;
+  sound.dips = r.dips;
+  sound.pinned = r.pinned;
+  std::copy_n(r.pin_times, 3, sound.pinTimes.begin());
+  std::copy_n(r.pin_levels, 4, sound.pinLevels.begin());
+  // Studio freezes controls that someone locked, so hold them here too, where they can be seen and
+  // let go. Ours are the controls of one take, and the next one should get its own.
+  const bool hold = r.frozen && !preset.ours;
+  sound.frozen = r.frozen && !hold;
+  if (sound.frozen) std::copy_n(r.base, DRUMFORM_CONTROLS, sound.base.begin());
+
+  setParam(param(pad, kAmount), r.amount * 100);
+  setParam(param(pad, kSuggest), r.suggest * 100);
+  setParam(param(pad, kWidth), r.width * 100);
+  setParam(param(pad, kTranspose), r.semitones);
   for (int i = 0; i < 11; i++) {
-    const int id = param(selected_, kControls + i);
-    BeginInformHostOfParamChangeFromUI(id);
-    SendParameterValueFromUI(id, GetParam(id)->GetDefault(true));
-    EndInformHostOfParamChangeFromUI(id);
-    if (auto* g = GetUI()) g->ForControlWithParam(id, [&](IControl* c) { c->SetValueFromDelegate(GetParam(id)->GetDefault(true)); });
+    const int c = knobs[i];
+    const bool pitched = r.hz > 0 && c == DRUMFORM_PITCH; // the target decides
+    setParam(param(pad, kControls + i), r.held >> c & 1 ? r.knobs[c] : hold && !pitched ? r.base[c] : automatic);
+  }
+  auto* detail = GetParam(param(pad, kDetail));
+  for (int i = 0; i < detail->NDisplayTexts(); i++)
+    if (r.detail == detailOf(detail->GetDisplayText(i)) || (r.detail < 0 && !i)) setParam(param(pad, kDetail), i);
+  setParam(param(pad, kTail), r.tail >= 0 ? r.tail : pad == DRUMFORM_CYMBAL ? 1 : 0);
+  for (int i = 0; i < 3; i++) setParam(param(pad, kTiming + i), r.timing[i]);
+  for (int i = 0; i < 4; i++) setParam(param(pad, kTone + i), r.tone[i]);
+  setParam(kReload + pad, preset.request.reload);
+  if (preset.ours) {
+    setParam(param(pad, kLevel), preset.level);
+    setParam(kVariation + pad, preset.request.variation * 100);
+  }
+  std::lock_guard<std::mutex> lock(padsMutex_);
+  pads_[pad].sound = sound;
+}
+
+void Drumform::openFiles(const std::vector<std::string>& paths) {
+  std::string failed;
+  int opened = 0, last = selected_;
+  for (const auto& path : paths) {
+    try {
+      std::error_code error;
+      if (fs::is_directory(fs::u8path(path), error)) {
+        for (const auto& preset : readKit(path)) load(preset), opened++;
+      } else {
+        const auto preset = readPreset(path);
+        load(preset);
+        last = preset.request.settings.instrument;
+        opened++;
+      }
+      notice_ = "opened " + plug::utf8(fs::u8path(path).filename());
+    } catch (const std::exception& problem) {
+      failed = problem.what();
+    }
+  }
+  if (opened > 1 && paths.size() > 1) notice_ = "opened " + std::to_string(opened) + " sounds";
+  if (!failed.empty()) notice_ = failed;
+  problem_ = !failed.empty();
+  if (opened == 1) {
+    const auto notice = notice_;
+    selectPad(last);
+    notice_ = notice;
+    audition_ = selected_;
+  }
+  showPad();
+}
+
+void Drumform::chooseFile() {
+  WDL_String name, path(outputFolder().c_str());
+  GetUI()->PromptForFile(name, path, EFileAction::Open, "wav json", [this](const WDL_String& chosen, const WDL_String&) {
+    if (chosen.GetLength()) openFiles({chosen.Get()});
+  });
+}
+
+void Drumform::saveKitAs(const std::string& typed) {
+  try {
+    if (GetParam(kOneDrum)->Bool()) throw std::runtime_error("Switch one drum off first, so that all six pads render");
+    publish();
+    std::array<PadPreset, PADS> presets;
+    std::array<HitPtr, PADS> hits;
+    for (int i = 0; i < PADS; i++) {
+      presets[i] = preset(i);
+      hits[i] = kit_.busy(i) || !kit_.error(i).empty() ? nullptr : kit_.hit(i);
+    }
+    notice_ = "saved the kit " + saveKit(outputFolder("Kits"), typed, presets, hits);
+    problem_ = false;
+  } catch (const std::exception& problem) {
+    notice_ = problem.what();
+    problem_ = true;
+  }
+}
+
+// ---- the dice's lists ----
+
+DiceList Drumform::dice() {
+  if (diceName_.empty()) return builtInDice();
+  try {
+    return readDice(outputFolder("Dice"), diceName_);
+  } catch (const std::exception& problem) { // such as a list that was deleted or renamed
+    notice_ = problem.what();
+    problem_ = true;
+    diceName_.clear();
+    return builtInDice();
+  }
+}
+
+// The choice is for every project, like the lists.
+void Drumform::chooseDice(const std::string& name) {
+  diceName_ = name;
+  try {
+    fs::create_directories(dicePointer().parent_path());
+    std::ofstream(dicePointer(), std::ios::trunc) << name << '\n';
+  } catch (const std::exception&) {
+    // It still applies to this window.
+  }
+}
+
+// The built-in list stays as it is. Editing it starts a list of your own.
+void Drumform::editDice(const std::function<void(DiceList&)>& edit) {
+  try {
+    auto list = dice();
+    edit(list);
+    const auto folder = outputFolder("Dice");
+    const auto name = diceName_.empty() ? freeName("my dice", diceNames(folder)) : diceName_;
+    writeDice(folder, name, list);
+    if (name != diceName_) chooseDice(name);
+  } catch (const std::exception& problem) {
+    notice_ = problem.what();
+    problem_ = true;
   }
 }
 
@@ -375,9 +666,7 @@ void Drumform::findModel() {
   try {
     model_ = plug::environmentPath("DRUMFORM_MODEL");
     if (model_.empty()) {
-      std::ifstream pointer(modelPointer());
-      std::string line;
-      if (std::getline(pointer, line)) model_ = fs::u8path(line);
+      model_ = fs::u8path(firstLine(modelPointer()));
     }
     std::vector<fs::path> folders = {plug::applicationDataDirectory(PLUG_NAME) / "models", plug::moduleDirectory()};
     if (const std::string development = DRUMFORM_DEV_MODELS; !development.empty()) folders.push_back(fs::u8path(development));
@@ -415,7 +704,10 @@ void Drumform::chooseModel() {
 
 // ---- files ----
 
-std::string Drumform::outputFolder() const { return plug::utf8(plug::musicDirectory() / PLUG_NAME); }
+std::string Drumform::outputFolder(const char* inside) const {
+  const auto folder = plug::musicDirectory() / PLUG_NAME;
+  return plug::utf8(inside ? folder / inside : folder);
+}
 
 std::string Drumform::savedFile(int index) {
   auto& pad = pads_[index];
@@ -424,23 +716,26 @@ std::string Drumform::savedFile(int index) {
   std::error_code error;
   if (pad.saved == hit && fs::is_regular_file(fs::u8path(pad.savedPath), error)) return pad.savedPath;
   try {
-    pad.savedPath = saveHit(outputFolder(), request(index), *hit);
+    pad.savedPath = saveHit(outputFolder(), preset(index), *hit);
     pad.saved = hit;
     notice_ = "saved " + plug::utf8(fs::u8path(pad.savedPath).filename());
+    problem_ = false;
     return pad.savedPath;
   } catch (const std::exception& problem) {
     notice_ = problem.what();
+    problem_ = true;
     return {};
   }
 }
 
-void Drumform::openOutputFolder() {
+void Drumform::openOutputFolder(const char* inside) {
   try {
-    fs::create_directories(fs::u8path(outputFolder()));
-    WDL_String path(outputFolder().c_str());
+    fs::create_directories(fs::u8path(outputFolder(inside)));
+    WDL_String path(outputFolder(inside).c_str());
     GetUI()->RevealPathInExplorerOrFinder(path);
   } catch (const std::exception& problem) {
     notice_ = problem.what();
+    problem_ = true;
   }
 }
 
@@ -453,39 +748,50 @@ void Drumform::layout(IGraphics& graphics) {
   g->AttachPanelBackground(Background());
   g->EnableMouseOver(true);
   g->EnableTooltips(true);
+  const auto dropped = [this](const std::vector<std::string>& paths) { openFiles(paths); };
+  g->AttachControl(new DropTarget(g->GetBounds(), dropped));
   g->AttachControl(new ITextControl(IRECT(left, 14, left + 96, 44), "drumform", Label(21.f, COLOR_WHITE)));
   g->AttachControl(at(IRECT(left + 104, 19, left + 162, 43), new Button([g](IControl*) { g->GetControlWithTag(kAbout)->Hide(false); }, "about", Button::Icon::none, 11.f)))
       ->SetTooltip("Who made Drumform");
+  const auto open = [g](int tag) { static_cast<ListPanel*>(g->GetControlWithTag(tag))->Open(); };
+  g->AttachControl(at(IRECT(left + 170, 19, left + 228, 43), new Button([open](IControl*) { open(kKitPanel); }, "kits", Button::Icon::none, 11.f)))
+      ->SetTooltip("Save all six pads, or load them");
+  g->AttachControl(at(IRECT(left + 236, 19, left + 316, 43), new Switch(kOneDrum, "one drum", false)))
+      ->SetTooltip("Every note plays the selected drum, and only that one renders. For a pad of a Drum Rack.");
   g->AttachControl(at(IRECT(right - 300, 17, right - 150, 43), new Button([this](IControl*) { chooseModel(); }, "model...", Button::Icon::none, 11.f)), kModelButton);
   g->AttachControl(at(IRECT(right - 138, 17 - labelPitch, right, 43), new Choice(kDevice, "")))
       ->SetTooltip("A hit takes well under a second on a recent GPU, and several seconds on the CPU");
   g->AttachControl(new ITextControl(IRECT(left, 47, right, 67), "", Label(12.f, COLOR_WHITE)), kStatus);
 
   for (int pad = 0; pad < PADS; pad++)
-    g->AttachControl(at(column(76, 96, PADS, pad), new PadControl(pad, [this](int p) { selectPad(p); clicked_ |= 1u << p; })), kPadTags + pad);
+    g->AttachControl(at(column(76, 96, PADS, pad), new PadControl(pad, [this](int p) { selectPad(p); clicked_ |= 1u << p; }, dropped)), kPadTags + pad);
 
   // The selected pad.
-  g->AttachControl(at(IRECT(left, 184, right - 264, 216), new TextField("", "describe the sound, or leave it to the seed", 240,
-                                                                        [this](const char* text) { setSound(text, pads_[selected_].seed); })), kPrompt)
+  g->AttachControl(at(IRECT(left, 184, right - 304, 216), new TextField("", "describe the sound, or leave it to the seed", 240,
+                                                                        [this](const char* text) { setSound(text, pads_[selected_].sound.seed); })), kPrompt)
       ->SetTooltip("Materials, rooms, genres, machines, moods. Press enter to hear it.");
-  g->AttachControl(at(IRECT(right - 256, 184, right - 224, 216), new Button([this](IControl*) { rollPrompt(); }, "", Button::Icon::dice)), kDice)
+  g->AttachControl(at(IRECT(right - 296, 184, right - 264, 216), new Button([this](IControl*) { rollPrompt(); }, "", Button::Icon::dice)))
       ->SetTooltip("A prompt idea for this drum. The seed stays the same.");
+  g->AttachControl(at(IRECT(right - 256, 184, right - 224, 216), new Button([open](IControl*) { open(kDicePanel); }, "...")))
+      ->SetTooltip("Edit the dice's prompts for this drum");
   g->AttachControl(at(IRECT(right - 212, 184, right - 180, 216), new Button([this](IControl*) { previousSound(); }, "<")), kPrevious)
       ->SetTooltip("Back to the previous prompt and seed");
   g->AttachControl(at(IRECT(right - 172, 184, right - 88, 216), new TextField("", "seed", 10, [this](const char* text) {
     char* end = nullptr;
     const unsigned long long seed = std::strtoull(text, &end, 10);
-    if (*text >= '0' && *text <= '9' && !*end && seed <= 2147483647ull) setSound(pads_[selected_].prompt, static_cast<uint32_t>(seed));
+    if (*text >= '0' && *text <= '9' && !*end && seed <= 2147483647ull) setSound(pads_[selected_].sound.prompt, static_cast<uint32_t>(seed));
     else showPad();
   })), kSeed)->SetTooltip("The same seed, prompt and controls give the same hit");
   g->AttachControl(at(IRECT(right - 80, 184, right, 216), new Button([this](IControl*) { rollSeed(); }, "new take", Button::Icon::none, 11.f)))
       ->SetTooltip("Another hit from the same prompt, with a new seed");
 
   const float side = right - 178;
-  g->AttachControl(at(IRECT(left, 226, side - 12, 322), new WaveControl([this] { clicked_ |= 1u << selected_; }, [this] { return savedFile(selected_); })), kWave);
-  g->AttachControl(at(IRECT(side, 292, side + 84, 322), new Button([this](IControl*) { savedFile(selected_); }, "save wav", Button::Icon::none, 11.f)), kSave)
+  g->AttachControl(at(IRECT(left, 226, side - 12, 322), new WaveControl([this] { clicked_ |= 1u << selected_; }, [this] { return savedFile(selected_); }, dropped)), kWave);
+  g->AttachControl(at(IRECT(side, 296, side + 54, 322), new Button([this](IControl*) { savedFile(selected_); }, "save", Button::Icon::none, 11.f)), kSave)
       ->SetTooltip("Save this hit in Music/Drumform. Drumform Studio can open the file and recall its settings.");
-  g->AttachControl(at(IRECT(side + 92, 292, right, 322), new Button([this](IControl*) { openOutputFolder(); }, "folder", Button::Icon::none, 11.f)));
+  g->AttachControl(at(IRECT(side + 62, 296, side + 116, 322), new Button([this](IControl*) { chooseFile(); }, "open", Button::Icon::none, 11.f)))
+      ->SetTooltip("Open a saved hit or a Drumform Studio preset. You can also drop files, or a folder of them, on the window.");
+  g->AttachControl(at(IRECT(side + 124, 296, right, 322), new Button([this](IControl*) { openOutputFolder(); }, "folder", Button::Icon::none, 11.f)));
 
   const auto heading = [&](float top, const char* title, const char* help) {
     g->AttachControl(new IPanelControl(IRECT(left, top, right, top + 1), FrameSoft()));
@@ -520,17 +826,108 @@ void Drumform::layout(IGraphics& graphics) {
         g->AttachControl(at(column(top + (i / 4) * 46, 40, 4, i % 4), new Slider(param(pad, rows[i].which), rows[i].label, automaticRows)),
                          kPadControls + pad * kPadParams + rows[i].which, group.c_str())->SetTooltip(rows[i].tip);
     };
-    add(first, 4, 332, false);
+    for (int i = 0; i < 4; i++)
+      g->AttachControl(at(column(332, 40, 5, i), new Slider(param(pad, first[i].which), first[i].label)), kPadControls + pad * kPadParams + first[i].which, group.c_str())
+          ->SetTooltip(first[i].tip);
     add(controls, 11, 418, true);
     add(finish, 8, 622, false);
-    g->AttachControl(at(IRECT(side, 221, right, 264), new Choice(param(pad, kDetail), "detail")), kNoTag, group.c_str())
+    g->AttachControl(at(column(329, 42, 5, 4), new Choice(param(pad, kDetail), "detail")), kNoTag, group.c_str())
         ->SetTooltip("How the transient and treble are finished. The first choice is the instrument's default.");
+    g->AttachControl(at(IRECT(side, 226, right, 252), new Switch(kReload + pad, "reload every hit", true)), kPadReload + pad, group.c_str())
+        ->SetTooltip("Every strike plays another take of this prompt, rendered ahead of time. The dots are the takes that are ready. "
+                     "Switch it off to keep the last one you heard, or use < to step back through them.");
+    g->AttachControl(at(IRECT(side, 256, right, 292), new Slider(kVariation + pad, "variation")), kNoTag, group.c_str())
+        ->SetTooltip("How far reloaded takes stray. Zero is the same drum hit again, and 100% is a new take every time.");
     if (pad == DRUMFORM_CYMBAL)
       g->AttachControl(at(column(418 + 2 * 46 - 2, 42, 4, 3), new Choice(param(pad, kTail), "tail")), kNoTag, group.c_str())
           ->SetTooltip("Fixed is two seconds. Natural rings out for up to six, and motion adds movement.");
   }
   g->AttachControl(new ITextControl(IRECT(left, PLUG_HEIGHT - 28, right, PLUG_HEIGHT - 8), "", Label(10.5f, TextFaint())), kNotes);
-  g->AttachControl(new AboutPanel(g->GetBounds()), kAbout)->Hide(true); // last, so it covers the rest
+
+  // Last, so they cover the rest.
+  ListPanel::Actions prompts;
+  prompts.content = [this] {
+    ListPanel::Content c;
+    const std::string drum = drumform_instrument_name(selected_);
+    c.rows = dice()[selected_];
+    c.title = drum + " dice";
+    c.help = "click a prompt to hear it.";
+    c.empty = "no prompts for this drum yet";
+    const auto current = std::find(c.rows.begin(), c.rows.end(), pads_[selected_].sound.prompt);
+    c.marked = current == c.rows.end() ? -1 : static_cast<int>(current - c.rows.begin());
+    c.removable = true;
+    c.choice = diceName_.empty() ? "built-in list" : diceName_;
+    c.entry = "type a prompt to add";
+    c.name = "new list";
+    c.action = "add current";
+    return c;
+  };
+  const auto add = [this](const std::string& prompt) {
+    editDice([&](DiceList& list) {
+      auto& rows = list[selected_];
+      if (!prompt.empty() && std::find(rows.begin(), rows.end(), prompt) == rows.end()) rows.push_back(prompt);
+    });
+  };
+  prompts.pick = [this](int row) {
+    const auto rows = dice()[selected_];
+    if (row < static_cast<int>(rows.size())) setSound(rows[row], pads_[selected_].sound.seed);
+  };
+  prompts.remove = [this](int row) {
+    const auto rows = dice()[selected_];
+    if (row >= static_cast<int>(rows.size())) return;
+    const auto prompt = rows[row];
+    editDice([&](DiceList& list) { list[selected_].erase(std::remove(list[selected_].begin(), list[selected_].end(), prompt), list[selected_].end()); });
+  };
+  prompts.enter = add;
+  prompts.act = [this, add] { add(pads_[selected_].sound.prompt); };
+  prompts.menu = [this](IPopupMenu& menu) {
+    menu.AddItem("built-in list", -1, diceName_.empty() ? IPopupMenu::Item::kChecked : IPopupMenu::Item::kNoFlags);
+    for (const auto& name : diceNames(outputFolder("Dice")))
+      menu.AddItem(name.c_str(), -1, name == diceName_ ? IPopupMenu::Item::kChecked : IPopupMenu::Item::kNoFlags);
+    menu.AddSeparator();
+    menu.AddItem("copy to a new list...");
+    menu.AddItem("open the folder");
+  };
+  prompts.chosen = [this](int item) {
+    const auto names = diceNames(outputFolder("Dice"));
+    const int count = static_cast<int>(names.size());
+    if (item <= count) chooseDice(item ? names[item - 1] : "");
+    else if (item == count + 3) openOutputFolder("Dice");
+    return item == count + 2;
+  };
+  prompts.named = [this](const std::string& typed) {
+    try {
+      const auto folder = outputFolder("Dice");
+      const auto name = freeName(typed, diceNames(folder));
+      writeDice(folder, name, dice());
+      chooseDice(name);
+    } catch (const std::exception& problem) {
+      notice_ = problem.what();
+      problem_ = true;
+    }
+  };
+  g->AttachControl(new ListPanel(g->GetBounds(), prompts), kDicePanel)->Hide(true);
+
+  ListPanel::Actions kits;
+  kits.content = [this] {
+    ListPanel::Content c;
+    c.title = "kits";
+    c.help = "a kit is a folder of six wavs. drumform studio can open each one.";
+    c.rows = kitNames(outputFolder("Kits"));
+    c.empty = "no kits yet. name this one to save it.";
+    c.entry = "name these six pads to save them";
+    c.action = "folder";
+    return c;
+  };
+  kits.pick = [this, g](int row) {
+    const auto names = kitNames(outputFolder("Kits"));
+    if (row < static_cast<int>(names.size())) openFiles({outputFolder("Kits") + "/" + names[row]});
+    g->GetControlWithTag(kKitPanel)->Hide(true);
+  };
+  kits.enter = [this](const std::string& name) { saveKitAs(name); };
+  kits.act = [this] { openOutputFolder("Kits"); };
+  g->AttachControl(new ListPanel(g->GetBounds(), kits), kKitPanel)->Hide(true);
+  g->AttachControl(new AboutPanel(g->GetBounds()), kAbout)->Hide(true);
   for (auto& hit : shown_) hit.reset();
   showPad();
 }
@@ -538,7 +935,6 @@ void Drumform::layout(IGraphics& graphics) {
 void Drumform::selectPad(int pad) {
   if (pad == selected_) return;
   selected_ = pad;
-  kit_.select(pad);
   notice_.clear();
   showPad();
 }
@@ -552,8 +948,8 @@ void Drumform::showPad() { // after a change to the selection, its seed or a res
     field->SetStr(text.c_str());
     field->SetDirty(false);
   };
-  show(kPrompt, pad.prompt);
-  show(kSeed, std::to_string(pad.seed));
+  show(kPrompt, pad.sound.prompt);
+  show(kSeed, std::to_string(pad.sound.seed));
   g->GetControlWithTag(kPrevious)->SetDisabled(pad.history.empty());
   for (int i = 0; i < PADS; i++)
     g->ForControlInGroup(("pad" + std::to_string(i)).c_str(), [&](IControl* control) { control->Hide(i != selected_); });
@@ -567,7 +963,8 @@ void Drumform::updateWindow(IGraphics& g) {
     auto* pad = static_cast<PadControl*>(g.GetControlWithTag(kPadTags + i));
     pad->fade();
     if (played >> i & 1) pad->flash();
-    pad->setLook(i == selected_, kit_.busy(i), !kit_.error(i).empty());
+    pad->setLook(i == selected_, kit_.busy(i), !kit_.error(i).empty(), GetParam(kReload + i)->Bool(), GetParam(kOneDrum)->Bool());
+    if (i == selected_) static_cast<Switch*>(g.GetControlWithTag(kPadReload + i))->setReady(kit_.fresh(i));
     const auto hit = kit_.hit(i);
     if (hit == shown_[i]) continue;
     shown_[i] = hit;
@@ -575,7 +972,7 @@ void Drumform::updateWindow(IGraphics& g) {
     if (i == selected_) static_cast<WaveControl*>(g.GetControlWithTag(kWave))->setHit(hit.get());
     if (hit)
       for (int c = 0; c < 11; c++)
-        static_cast<ui::Slider*>(g.GetControlWithTag(kPadControls + i * kPadParams + kControls + c))->SetChosen(hit->proposed[knobs[c]]);
+        static_cast<ui::Slider*>(g.GetControlWithTag(kPadControls + i * kPadParams + kControls + c))->SetChosen(hit->controls[knobs[c]]);
   }
   const auto& hit = shown_[selected_];
   if (!hit) static_cast<WaveControl*>(g.GetControlWithTag(kWave))->setHit(nullptr);
@@ -594,6 +991,7 @@ void Drumform::updateWindow(IGraphics& g) {
   else if (state == Kit::State::failed) status = kit_.message(), color = ui::Red();
   else if (!problem.empty()) status = problem, color = ui::Red();
   else if (state != Kit::State::ready) status = "loading drumform...";
+  else if (!notice_.empty() && problem_) status = notice_, color = ui::Red();
   else if (kit_.busy()) status = "rendering on " + kit_.message();
   else if (!notice_.empty()) status = notice_, color = ui::Green();
   else if (hit) {
@@ -609,7 +1007,19 @@ void Drumform::updateWindow(IGraphics& g) {
   std::string notes;
   if (hit && *hit->limited) notes = std::string("reached a limit: ") + hit->limited;
   else if (hit && *hit->notes) notes = hit->notes;
-  else notes = hostedPlugin ? "play the pads from a midi track. they follow the general midi drum map." : "audio and midi devices are in File > Preferences.";
+  else notes = hostedPlugin ? GetParam(kOneDrum)->Bool() ? "every note plays the selected drum."
+                             : "play the pads from a midi track. on a drum rack pad, switch on one drum." : "audio and midi devices are in File > Preferences.";
+  {
+    const auto& sound = pads_[selected_].sound;
+    std::string extra;
+    const auto add = [&](const std::string& text) { extra += (extra.empty() ? "" : ", ") + text; };
+    if (sound.styleSeed >= 0) add("style seed " + std::to_string(sound.styleSeed));
+    if (sound.hz > 0) add("a pitch target");
+    if (sound.keepEnvelope) add("kept timing");
+    if (sound.pinned) add("pinned targets");
+    if (!sound.dips) add("no cymbal filter");
+    if (!extra.empty()) notes = "from the preset: " + extra + ". all auto clears this.";
+  }
   for (size_t at = 0; (at = notes.find('\n', at)) != std::string::npos; at += 2) // notes are sentences, some without a period
     notes.replace(at, 1, at && notes[at - 1] == '.' ? " " : ". ");
   setText(g, kNotes, notes, ui::TextFaint());
@@ -624,6 +1034,7 @@ void Drumform::OnUIOpen() {
 }
 
 void Drumform::OnIdle() {
+  followTakes();
   publish(); // automation moves the parameters without touching the window
   configureKit();
   if (auto* g = GetUI(); g && g->GetControlWithTag(kNotes)) updateWindow(*g);
@@ -645,7 +1056,8 @@ void Drumform::ProcessMidiMsg(const IMidiMsg& msg) { midi_.Add(msg); }
 
 void Drumform::strike(int pad, float velocity, int offset) {
   played_ |= 1u << pad;
-  if (!samples_[pad]) return;
+  const auto take = kit_.strike(takes_, pad);
+  if (!take) return;
   const float release = 1.f / static_cast<float>(.006 * GetSampleRate());
   Voice* free = nullptr;
   for (auto& voice : voices_) {
@@ -653,22 +1065,22 @@ void Drumform::strike(int pad, float velocity, int offset) {
     if (!voice.sample && !free) free = &voice;
   }
   if (!free) free = &*std::max_element(voices_.begin(), voices_.end(), [](const Voice& a, const Voice& b) { return a.position < b.position; });
-  *free = {samples_[pad], pad, 0, offset, velocity, 1.f, 0.f};
+  *free = {take, pad, 0, offset, velocity, 1.f, 0.f};
 }
 
 void Drumform::ProcessBlock(sample**, sample** outputs, int frames) {
   // A bounce runs faster than the network, so wait for it there.
   // The host may also be too busy to run the timer that follows automation.
   if (GetRenderingOffline()) publish();
-  for (int waited = 0; GetRenderingOffline() && kit_.busy() && waited < 30000; waited++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  kit_.collect(samples_);
+  for (int waited = 0; GetRenderingOffline() && (kit_.busy() || kit_.refilling()) && waited < 30000; waited++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  kit_.collect(takes_);
   for (int c = 0; c < NOutChansConnected(); c++) std::fill_n(outputs[c], frames, 0.);
   const uint32_t clicked = clicked_.exchange(0);
   for (int pad = 0; pad < PADS; pad++) if (clicked >> pad & 1) strike(pad, .8f, 0);
   for (; !midi_.Empty() && midi_.Peek().mOffset < frames; midi_.Remove()) {
     const auto& msg = midi_.Peek();
     if (msg.StatusMsg() != IMidiMsg::kNoteOn || !msg.Velocity()) continue;
-    const int pad = padForNote(msg.NoteNumber());
+    const int pad = GetParam(kOneDrum)->Bool() ? selected_.load() : padForNote(msg.NoteNumber());
     const float velocity = msg.Velocity() / 127.f;
     if (pad >= 0) strike(pad, velocity * velocity, std::max(0, msg.mOffset));
   }
@@ -694,38 +1106,66 @@ void Drumform::ProcessBlock(sample**, sample** outputs, int frames) {
 
 // ---- state ----
 
+// Version 1 had only a prompt and seed for each pad, and the parameters before kReload.
 bool Drumform::SerializeState(IByteChunk& chunk) const {
   std::lock_guard<std::mutex> lock(padsMutex_);
+  const int count = kParams;
   chunk.Put(&stateVersion);
-  chunk.Put(&selected_);
+  const int selected = selected_;
+  chunk.Put(&selected);
   for (const auto& pad : pads_) {
-    chunk.PutStr(pad.prompt.c_str());
-    chunk.Put(&pad.seed);
+    const auto& s = pad.sound;
+    chunk.PutStr(s.prompt.c_str());
+    chunk.Put(&s.seed);
+    const int flags = s.frozen | s.keepEnvelope << 1 | s.dips << 2 | s.pinned << 3;
+    chunk.Put(&flags);
+    chunk.Put(&s.base);
+    chunk.Put(&s.styleSeed);
+    chunk.Put(&s.hz);
+    chunk.Put(&s.pinTimes);
+    chunk.Put(&s.pinLevels);
   }
+  chunk.Put(&count);
   return SerializeParams(chunk);
 }
 
 int Drumform::UnserializeState(const IByteChunk& chunk, int startPos) {
-  int version = 0, selected = 0;
+  int version = 0, selected = 0, count = kReload;
   int position = chunk.Get(&version, startPos);
-  if (position < 0 || version != stateVersion) return -1;
-  position = chunk.Get(&selected, position);
+  if (position < 0 || version < 1 || version > stateVersion) return -1;
+  const auto get = [&](auto& value) { if (position >= 0) position = chunk.Get(&value, position); };
+  get(selected);
   std::array<Pad, PADS> pads;
   for (auto& pad : pads) {
+    auto& s = pad.sound;
     WDL_String text;
     if (position >= 0) position = chunk.GetStr(text, position);
-    if (position >= 0) position = chunk.Get(&pad.seed, position);
-    if (position < 0) return position;
-    pad.prompt = text.Get();
-    pad.history.clear();
+    s.prompt = text.Get();
+    get(s.seed);
+    if (version < 2) continue;
+    int flags = 4;
+    get(flags);
+    s.frozen = flags & 1, s.keepEnvelope = flags & 2, s.dips = flags & 4, s.pinned = flags & 8;
+    get(s.base);
+    get(s.styleSeed);
+    get(s.hz);
+    get(s.pinTimes);
+    get(s.pinLevels);
   }
+  if (version > 1) get(count);
+  if (position < 0 || count < 0 || count > kParams) return -1;
   {
     std::lock_guard<std::mutex> lock(padsMutex_);
     pads_ = std::move(pads);
   }
   selected_ = std::clamp(selected, 0, PADS - 1);
-  kit_.select(selected_);
-  return UnserializeParams(chunk, position);
+  for (int id = 0; id < kParams; id++) {
+    double value = GetParam(id)->GetDefault();
+    if (id < count) get(value);
+    if (position >= 0) GetParam(id)->Set(value);
+  }
+  OnParamReset(kPresetRecall);
+  return position;
 }
 
 void Drumform::OnRestoreState() {

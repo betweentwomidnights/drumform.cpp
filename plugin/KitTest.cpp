@@ -1,12 +1,16 @@
 // KitTest.cpp: the plug-in's worker without a host.
 //   drumform-kit-test <model.gguf> [cpu]
 //   drumform-kit-test <model.gguf> ideas    renders every prompt the dice can roll
+//   drumform-kit-test <model.gguf> reload   plays pads that reload, for timing and order
+//   drumform-kit-test <file or folder>      reads a preset or a kit, and prints it
+#include "Files.h"
 #include "Ideas.h"
 #include "Kit.h"
 
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <set>
 
 static int failures = 0;
@@ -46,9 +50,196 @@ static int renderIdeas(const char* model) {
   return failures != 0;
 }
 
+static bool near(const PadRequest& a, const PadRequest& b) { return a.sameSound(b) && a.reload == b.reload && a.variation == b.variation; }
+
+static void testFiles(const Kit& kit, const std::array<PadRequest, PADS>& requests) {
+  namespace fs = std::filesystem;
+  const auto root = fs::temp_directory_path() / "drumform-kit-test";
+  fs::remove_all(root); // this test's own folder
+  const auto folder = root.string();
+  std::array<PadPreset, PADS> presets;
+  std::array<HitPtr, PADS> hits;
+  for (int i = 0; i < PADS; i++) {
+    presets[i].request = requests[i];
+    presets[i].request.reload = i == 3;
+    presets[i].request.variation = i == 3 ? .25 : 1;
+    presets[i].level = -i;
+    hits[i] = kit.hit(i);
+  }
+  const auto a = saveHit(folder, presets[0], *hits[0]), b = saveHit(folder, presets[0], *hits[0]);
+  expect(a != b && fs::file_size(a) > 500000, "saving never replaces a file");
+  auto wanted = requests[0];
+  wanted.settings.detail = DRUMFORM_DETAIL_MICRO, wanted.settings.tail = DRUMFORM_TAIL_FIXED; // files spell out the defaults
+  expect(near(readPreset(a).request, wanted), "a saved hit reads back");
+
+  const auto name = saveKit(folder + "/kits", " dusty: one ", presets, hits), again = saveKit(folder + "/kits", "Dusty  one", presets, hits);
+  expect(name == "dusty  one" && again == "Dusty  one 2" && kitNames(folder + "/kits").size() == 2, "kits get a clean name of their own");
+  std::ofstream(fs::path(folder) / "kits" / name / "another.wav") << "not a wav";
+  const auto back = readKit(folder + "/kits/" + name);
+  bool same = back.size() == PADS;
+  for (const auto& p : back) {
+    const int i = p.request.settings.instrument;
+    same = same && p.ours && p.level == -i && p.request.reload == (i == 3) && p.request.variation == (i == 3 ? .25 : 1) && p.request.prompt == requests[i].prompt && p.request.settings.seed == requests[i].settings.seed;
+  }
+  expect(same, "a kit reads back, around files that are not ours");
+  for (const char* bad : {"{", "[]", "{\"format\":1}", "{\"format\":2,\"settings\":{\"instrument\":\"kick\"}}", "{\"format\":1,\"settings\":{\"instrument\":\"gong\"}}",
+                          "{\"format\":1,\"settings\":{\"instrument\":\"kick\",\"seed\":1e99}}", "{\"format\":1,\"model\":\"a+b\",\"settings\":{\"instrument\":\"kick\"}}"}) {
+    std::ofstream(root / "bad.json") << bad;
+    bool refused = false;
+    try { readPreset((root / "bad.json").string()); } catch (const std::exception&) { refused = true; }
+    if (!refused) std::printf("     accepted %s\n", bad);
+    expect(refused, "a broken preset is refused");
+  }
+  std::ofstream(root / "text.json") << "{\"format\":1,\"settings\":{\"instrument\":\"snare\",\"seed\":7,\"prompt\":\"caf\\u00e9 \\ud83e\\udd41\"}}";
+  expect(readPreset((root / "text.json").string()).request.prompt == "caf\xC3\xA9 \xF0\x9F\xA5\x81", "escaped text reads as UTF-8");
+
+  auto list = builtInDice();
+  list[2] = {"one clap", "caf\xC3\xA9 clap"};
+  writeDice(folder + "/dice", "mine", list);
+  writeDice(folder + "/dice", "mine", list); // over itself
+  expect(readDice(folder + "/dice", "mine") == list && diceNames(folder + "/dice") == std::vector<std::string>{"mine"}, "a dice list reads back");
+  std::ofstream(root / "dice" / "typed.txt", std::ios::binary) << "\xEF\xBB\xBF[Kick]\r\n  thump \r\n\r\n# note\r\nthump\r\n[hat]\r\ntick\r\n[gong]\r\nbong\r\n";
+  const auto typed = readDice(folder + "/dice", "typed");
+  expect(typed[0] == std::vector<std::string>{"thump"} && typed[3] == std::vector<std::string>{"tick"} && typed[1].empty(), "a list typed in Notepad works");
+  fs::remove_all(root);
+}
+
+// Plays like the audio thread does: it collects, strikes, and never waits.
+static int reload(const char* model) {
+  using Clock = std::chrono::steady_clock;
+  const auto pause = [](double seconds) { std::this_thread::sleep_for(std::chrono::duration<double>(seconds)); };
+  Kit kit;
+  Takes takes;
+  kit.setRate(48000);
+  std::array<PadRequest, PADS> requests;
+  for (int i = 0; i < PADS; i++) {
+    drumform_starter(&requests[i].settings, i);
+    requests[i].prompt = requests[i].settings.prompt;
+    kit.set(i, requests[i]);
+  }
+  kit.configure(model, "");
+  kit.activate();
+  wait(kit);
+  const auto fill = [&](int pad) {
+    const auto start = Clock::now();
+    while (kit.fresh(pad) < TAKES - 1 && Clock::now() - start < std::chrono::seconds(60)) pause(.002);
+    return std::chrono::duration<double>(Clock::now() - start).count();
+  };
+  double slowest = 0;
+  const auto hit = [&](int pad) {
+    const auto start = Clock::now();
+    kit.collect(takes);
+    auto sample = kit.strike(takes, pad);
+    slowest = std::max(slowest, std::chrono::duration<double>(Clock::now() - start).count());
+    return sample;
+  };
+
+  const auto first = kit.hit(DRUMFORM_HAT);
+  requests[DRUMFORM_HAT].reload = true;
+  kit.set(DRUMFORM_HAT, requests[DRUMFORM_HAT]);
+  expect(!kit.busy(DRUMFORM_HAT), "switching reload on renders nothing again");
+  std::printf("     %d hats ready in %.2f s\n", TAKES - 1, fill(DRUMFORM_HAT));
+  expect(hit(DRUMFORM_HAT)->hit == first, "the first strike plays the sound on the pad");
+
+  for (const double rate : {2., 4., 8., 16.}) { // strikes per second
+    fill(DRUMFORM_HAT);
+    std::set<uint64_t> heard;
+    uint64_t last = 0;
+    int repeats = 0, strikes = static_cast<int>(rate * 5);
+    for (int i = 0; i < strikes; i++) {
+      const auto sample = hit(DRUMFORM_HAT);
+      repeats += sample->serial == last;
+      heard.insert(last = sample->serial);
+      pause(1 / rate);
+    }
+    std::printf("     %4.0f strikes a second: %3d strikes, %3d different takes\n", rate, strikes, static_cast<int>(heard.size()));
+    expect(!repeats, "no take plays twice in a row");
+    if (rate < 3) expect(static_cast<int>(heard.size()) == strikes, "at two a second every strike is new");
+  }
+  std::printf("     slowest strike %.3f ms\n", slowest * 1000);
+  expect(slowest < .002, "a strike never waits for the network");
+
+  // Variation: how far the takes' controls stray from the sound on the pad.
+  for (const double variation : {0., .25, .5}) {
+    auto request = requests[DRUMFORM_SNARE];
+    request.reload = true;
+    request.variation = variation;
+    kit.set(DRUMFORM_SNARE, request);
+    fill(DRUMFORM_SNARE);
+    const auto anchor = kit.hit(DRUMFORM_SNARE);
+    hit(DRUMFORM_SNARE);
+    double stray = 0;
+    bool differ = true;
+    for (int i = 0; i < 6; i++) {
+      const auto sample = hit(DRUMFORM_SNARE);
+      for (int c = 0; c < DRUMFORM_CONTROLS; c++) if (c != DRUMFORM_WIDTH) stray += std::abs(sample->hit->controls[c] - anchor->controls[c]) / 66;
+      differ = differ && sample->hit != anchor && sample->audio[0] != takes[DRUMFORM_SNARE][0]->audio[0];
+    }
+    std::printf("     variation %.2f strays %.3f on average\n", variation, stray);
+    expect(differ && (variation ? stray > variation * .4 && stray < variation * 1.2 : stray < 1e-5), "takes stray as far as asked, and always differ");
+  }
+
+  // Switching it off keeps the take that was heard last.
+  hit(DRUMFORM_HAT);
+  const auto kept = kit.heard(DRUMFORM_HAT);
+  auto request = kept->request;
+  request.reload = false;
+  kit.set(DRUMFORM_HAT, request);
+  expect(!kit.busy(DRUMFORM_HAT) && kit.hit(DRUMFORM_HAT) == kept->hit, "switching it off keeps the last take without a render");
+  pause(.7); // longer than a take in progress
+  expect(hit(DRUMFORM_HAT) == kept && hit(DRUMFORM_HAT) == kept, "and then it stays put");
+
+  // One drum: the others wait until they are needed.
+  kit.select(DRUMFORM_PERC, true);
+  const auto perc = kit.hit(DRUMFORM_PERC), clap = kit.hit(DRUMFORM_CLAP);
+  for (const int pad : {DRUMFORM_PERC, DRUMFORM_CLAP}) {
+    requests[pad].settings.seed++;
+    kit.set(pad, requests[pad]);
+  }
+  wait(kit);
+  pause(.6);
+  expect(kit.hit(DRUMFORM_PERC) != perc && kit.hit(DRUMFORM_CLAP) == clap && !kit.busy(), "only the selected drum renders");
+  kit.select(DRUMFORM_KICK, false);
+  wait(kit);
+  expect(kit.hit(DRUMFORM_CLAP) != clap, "and the rest catch up afterwards");
+
+  // An edit makes way: the next strikes play it, and its takes follow it.
+  request = requests[DRUMFORM_KICK];
+  request.reload = true;
+  kit.set(DRUMFORM_KICK, request);
+  pause(.5);
+  request.settings.held = 1u << DRUMFORM_PITCH;
+  request.settings.knobs[DRUMFORM_PITCH] = 2;
+  kit.set(DRUMFORM_KICK, request);
+  std::printf("     an edit while reloading in %.2f s\n", wait(kit));
+  fill(DRUMFORM_KICK);
+  bool follows = true;
+  for (int i = 0; i < TAKES; i++) follows = follows && hit(DRUMFORM_KICK)->hit->controls[DRUMFORM_PITCH] == 2;
+  expect(follows, "takes follow an edit");
+  std::printf(failures ? "%d failed\n" : "all passed\n", failures);
+  return failures != 0;
+}
+
+static int show(const std::string& path) {
+  const auto print = [](const PadPreset& p) {
+    const auto& r = p.request.settings;
+    std::printf("%s seed %u \"%s\" held %x frozen %d style %lld hz %g detail %d tail %d\n", drumform_instrument_name(r.instrument), r.seed, p.request.prompt.c_str(),
+                r.held, r.frozen, static_cast<long long>(r.style_seed), r.hz, r.detail, r.tail);
+  };
+  try {
+    if (std::filesystem::is_directory(path)) for (const auto& p : readKit(path)) print(p);
+    else print(readPreset(path));
+    return 0;
+  } catch (const std::exception& error) {
+    return std::printf("%s\n", error.what()), 1;
+  }
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) return std::printf("drumform-kit-test <model.gguf> [cpu]\n"), 2;
+  if (const auto type = std::filesystem::path(argv[1]).extension(); type != ".gguf") return show(argv[1]);
   if (argc > 2 && std::string(argv[2]) == "ideas") return renderIdeas(argv[1]);
+  if (argc > 2 && std::string(argv[2]) == "reload") return reload(argv[1]);
   std::array<PadRequest, PADS> requests;
   const auto fill = [&](Kit& kit) {
     for (int i = 0; i < PADS; i++) {
@@ -57,7 +248,7 @@ int main(int argc, char** argv) {
       kit.set(i, requests[i]);
     }
   };
-  std::array<SamplePtr, PADS> samples, other;
+  Takes samples, other;
   {
     Kit kit, second;
     kit.setRate(48000);
@@ -71,16 +262,16 @@ int main(int argc, char** argv) {
     std::printf("     whole kit in %.2f s on %s\n", seconds, kit.message().c_str());
     kit.collect(samples);
     bool all = true;
-    for (int i = 0; i < PADS; i++) all = all && samples[i] && samples[i]->rate == 48000 && samples[i]->audio[0].size() > 80000;
+    for (int i = 0; i < PADS; i++) all = all && samples[i][0] && !samples[i][1] && samples[i][0]->rate == 48000 && samples[i][0]->audio[0].size() > 80000;
     expect(all, "every pad has a sample at the host's rate");
 
     auto edit = requests[0];
     edit.settings.tone[0] = 3;
     kit.set(0, edit);
     std::printf("     a tone edit in %.3f s\n", wait(kit));
-    const auto before = samples[0];
+    const auto before = samples[0][0];
     kit.collect(samples);
-    expect(samples[0] != before && samples[0]->audio[0] != before->audio[0], "an edit replaces the sample");
+    expect(samples[0][0] != before && samples[0][0]->audio[0] != before->audio[0], "an edit replaces the sample");
     for (int i = 0; i < 40; i++) { // a dragged knob
       edit.settings.held = 1u << DRUMFORM_DECAY;
       edit.settings.knobs[DRUMFORM_DECAY] = -2 + i * .1f;
@@ -100,7 +291,7 @@ int main(int argc, char** argv) {
     kit.setRate(96000);
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
     kit.collect(samples);
-    expect(samples[5]->rate == 96000, "a new sample rate converts the samples");
+    expect(samples[5][0]->rate == 96000, "a new sample rate converts the samples");
 
     second.setRate(96000);
     fill(second);
@@ -108,20 +299,15 @@ int main(int argc, char** argv) {
     second.activate();
     std::printf("     a second instance in %.2f s\n", wait(second));
     second.collect(other);
-    expect(other[3] && other[3]->audio == samples[3]->audio, "two instances agree");
+    expect(other[3][0] && other[3][0]->audio == samples[3][0]->audio, "two instances agree");
 
-    const auto folder = (std::filesystem::temp_directory_path() / "drumform-kit-test").string();
-    const auto a = saveHit(folder, requests[0], *kit.hit(0)), b = saveHit(folder, requests[0], *kit.hit(0));
-    expect(a != b && std::filesystem::file_size(a) > 500000, "saving never replaces a file");
-    std::printf("     %s\n", a.c_str());
-    std::filesystem::remove(a);
-    std::filesystem::remove(b);
+    testFiles(kit, requests);
     edit.settings.hz = 0;
     edit.settings.seed = 5;
     kit.set(0, edit); // and quit while it renders
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
   }
-  expect(samples[0] && !samples[0]->audio[0].empty(), "samples outlive the kit");
+  expect(samples[0][0] && !samples[0][0]->audio[0].empty(), "samples outlive the kit");
   std::printf(failures ? "%d failed\n" : "all passed\n", failures);
   return failures != 0;
 }

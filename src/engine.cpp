@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "preset.h"
 #include "rng.h"
 #include "text.h"
 
@@ -185,8 +186,9 @@ static std::string quoted(const std::string& s) {
     return out + "\"";
 }
 static std::string number(double v) {
-    char s[32];
+    char s[32] = "";
     std::snprintf(s, sizeof s, "%.17g", v);
+    std::replace(s, s + sizeof s, ',', '.'); // hosts can change the decimal point
     return s;
 }
 template <class V> static std::string table(const char* const* names, int n, const V& values, uint32_t which) {
@@ -320,8 +322,8 @@ drumform_hit* drumform_render(drumform_engine* e, const drumform_request* r, dru
 }
 void drumform_hit_free(drumform_hit* hit) { delete static_cast<Result*>(hit); }
 
-int drumform_write_wav(const char* path, const drumform_hit* hit, char* error, size_t size) {
-    const Result& r = *static_cast<const Result*>(hit);
+void drumform::write_wav(const std::string& path, const drumform_hit& hit, const std::string& preset) {
+    const Result& r = static_cast<const Result&>(hit);
     std::string data, head;
     const auto put = [](std::string& s, uint32_t v, int bytes) { for (int i = 0; i < bytes; i++) s += (char)(v >> (8 * i)); };
     for (int i = 0; i < r.frames; i++)
@@ -329,8 +331,8 @@ int drumform_write_wav(const char* path, const drumform_hit* hit, char* error, s
     const uint32_t length = (uint32_t)data.size();
     if (length % 2) data += '\0';
     std::string extra = "DFRM";
-    put(extra, (uint32_t)r.text[4].size(), 4);
-    extra += r.text[4];
+    put(extra, (uint32_t)preset.size(), 4);
+    extra += preset;
     if (extra.size() % 2) extra += '\0';
     head = "RIFF";
     put(head, (uint32_t)(36 + data.size() + extra.size()), 4);
@@ -344,10 +346,18 @@ int drumform_write_wav(const char* path, const drumform_hit* hit, char* error, s
     put(head, 24, 2);
     head += "data";
     put(head, length, 4);
-    FILE* f = ggml_fopen(path, "wb");
+    FILE* f = ggml_fopen(path.c_str(), "wb");
     bool ok = f != nullptr;
     for (const std::string* s : { &head, &data, &extra }) ok = ok && std::fwrite(s->data(), 1, s->size(), f) == s->size();
     if (f) ok = std::fclose(f) == 0 && ok;
-    if (!ok) report(error, size, (std::string("Could not write ") + path).c_str());
-    return ok ? 0 : 1;
+    if (!ok) throw std::runtime_error("Could not write " + path);
+}
+int drumform_write_wav(const char* path, const drumform_hit* hit, char* error, size_t size) {
+    try {
+        write_wav(path, *hit, hit->preset);
+        return 0;
+    } catch (const std::exception& x) {
+        report(error, size, x.what());
+        return 1;
+    }
 }
