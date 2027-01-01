@@ -1,0 +1,91 @@
+# drumform.cpp
+
+A C++ port of [Drumform](https://github.com/sebastienlarivee/drumform), Sebastien Larivee's open-source neural drum synthesizer, on [ggml](https://github.com/betweentwomidnights/ggml). Describe a kick, snare, clap, hat, cymbal or percussion hit and get a 44.1 kHz WAV. It comes with a six-pad instrument that runs the model inside your DAW.
+
+![The Drumform plug-in with six pads, a prompt, a waveform and its controls](docs/plugin.png)
+
+The model, its training and its sound are all Sebastien's work. Try his [Studio in the browser](https://huggingface.co/spaces/sebastienlarivee/drumform), and see [his repository](https://github.com/sebastienlarivee/drumform) for the architecture and fine-tuning.
+
+## Build
+
+Windows, with Visual Studio 2022. Vulkan builds need the [Vulkan SDK](https://vulkan.lunarg.com/), and CUDA builds the CUDA toolkit.
+
+```powershell
+git clone --recurse-submodules https://github.com/betweentwomidnights/drumform.cpp
+cd drumform.cpp
+.\build.cmd vulkan
+```
+
+`build.cmd` takes `cpu`, `vulkan`, `cuda` or `plugin`. Other systems can use CMake directly with `-DDRUMFORM_VULKAN=ON`, `-DDRUMFORM_CUDA=ON` or `-DDRUMFORM_METAL=ON`, but only Windows has been tested.
+
+## Models
+
+Convert the original weights once, in Drumform's own Python environment:
+
+```sh
+git clone https://github.com/sebastienlarivee/drumform && cd drumform
+uv sync --locked && uv pip install gguf
+uv run --no-sync drumform fetch
+uv run --no-sync python ../drumform.cpp/tools/convert_to_gguf.py <model folder> ../drumform.cpp/models/drumform-v1-f16.gguf
+```
+
+The model folder is `models--sebastienlarivee--drumform-v1/snapshots/<revision>` in your Hugging Face cache.
+
+| `--type` | Size | Against the original |
+| --- | --- | --- |
+| `f16` (default) | 304 MiB | very close |
+| `f32` | 510 MiB | the reference |
+| `q8_0` | 207 MiB | the same kind of hit, with small differences |
+
+## Command line
+
+```sh
+drumform-cli snare snare.wav --prompt "short papery snare in a small room" --seed 701
+drumform-cli kick kick.wav --starter --count 8
+drumform-cli hat hat.wav --prompt "tr909 sizzly" --knob decay=-1 --tone air=3
+```
+
+Run it without arguments for every option. WAVs carry their settings, so Drumform Studio and `drumform recall` can open them.
+
+[`include/drumform.h`](include/drumform.h) is the C API. Keep one engine open: it remembers the last hit of each instrument, so edits to timing, tone, width or pitch skip the network.
+
+## Plug-in
+
+`build.cmd plugin` makes a standalone app and a VST3 in `build-plugin\out\`. First fetch the VST3 SDK, from Git Bash:
+
+```sh
+cd plugin/vendor/iPlug2/Dependencies/IPlug && ./download-vst3-sdk.sh
+```
+
+Copy `Drumform.vst3` to `C:\Program Files\Common Files\VST3`. ggml and its Vulkan backend are linked in, so there is nothing else to install. The plug-in looks for the model in `%LOCALAPPDATA%\Drumform\models`, or choose the file in the window.
+
+- **Pads** follow the General MIDI drum map: kick 36, snare 38, clap 39, hat 42, cymbal 49, perc 45.
+- **Controls** on auto follow the prompt and seed. Drag one to hold it there, and double-click to let it go.
+- **Drag the waveform** into a track or folder to take the WAV. Files are kept in `Music\Drumform`.
+- Projects store the settings, not the audio, and render the kit again when they open.
+
+Add `-DDRUMFORM_EMBED_DEV_PATHS=OFF` for builds you share. Development builds also look for models in this checkout, which puts its path in the binary.
+
+## Speed
+
+A two-second hit on a laptop RTX 5070 and Core Ultra 9 275HX, once the model is loaded:
+
+| Backend | Time |
+| --- | --- |
+| Vulkan | 0.4 to 0.8 s |
+| CUDA | 0.5 to 0.9 s |
+| CPU, 8 threads | about 5 s |
+
+The first hit after starting takes a few seconds longer on Vulkan while it prepares shaders.
+
+## Accuracy
+
+`drumform-parity` compares every stage with the Python engine, over 19 requests that cover each instrument, detail mode and tail. It needs a reference file, made in Drumform's environment with `python tools/reference.py refdata/reference.gguf`.
+
+On the CPU with `f32` weights, finished hits differ from Python's by -82 dB or less. GPUs calculate in lower precision, and hits there differ by about -50 dB. Natural cymbal tails can end a few milliseconds apart.
+
+Transposition is the one deliberate difference. Python uses soxr and this port has its own resampler to the same targets, so transposed hits are close but not identical.
+
+## License
+
+[MIT](LICENSE), like Drumform and its weights. See [third-party components](THIRD_PARTY.md).

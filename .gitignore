@@ -1,0 +1,13 @@
+build*/
+!build.cmd
+!build.sh
+models/*
+!models/README.md
+refdata/
+out/
+*.wav
+__pycache__/
+.venv/
+*.log
+env.cmd
+env.ps1
