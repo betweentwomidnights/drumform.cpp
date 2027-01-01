@@ -97,6 +97,9 @@ DRUMFORM_API void drumform_starter(drumform_request* request, int instrument);
 
 DRUMFORM_API drumform_hit* drumform_render(drumform_engine* engine, const drumform_request* request,
                                            drumform_cancel cancel, void* user, char* error, size_t error_size);
+/* The same hit with the timing, tone, semitones, keep_envelope and pin_* of `request`. The rest of the
+ * request must match the one that made the hit. It needs no engine, so any thread can call it at any time. */
+DRUMFORM_API drumform_hit* drumform_refinish(const drumform_hit* hit, const drumform_request* request, char* error, size_t error_size);
 DRUMFORM_API void drumform_hit_free(drumform_hit* hit);
 /* 24-bit WAV with the preset in a DFRM chunk, as Drumform writes it. Returns 0 on success. */
 DRUMFORM_API int drumform_write_wav(const char* path, const drumform_hit* hit, char* error, size_t error_size);

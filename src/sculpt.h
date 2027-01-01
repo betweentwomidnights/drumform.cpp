@@ -20,6 +20,7 @@ class Sculptor {
 public:
     explicit Sculptor(Audio hit);
     Audio render(const Edits& e, Limits& limits) const;
+    const Audio& hit() const { return x_; }
     std::array<double, EDGES> times;  // ms
     std::array<double, TONES> levels; // dB
 

@@ -1071,10 +1071,11 @@ void Drumform::strike(int pad, float velocity, int offset) {
 }
 
 void Drumform::ProcessBlock(sample**, sample** outputs, int frames) {
-  // A bounce runs faster than the network, so wait for it there.
+  // A bounce runs faster than the network, so wait for it there when there is something to play.
   // The host may also be too busy to run the timer that follows automation.
   if (GetRenderingOffline()) publish();
-  for (int waited = 0; GetRenderingOffline() && (kit_.busy() || kit_.refilling()) && waited < 30000; waited++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  const bool wait = GetRenderingOffline() && !midi_.Empty() && midi_.Peek().mOffset < frames;
+  for (int waited = 0; wait && (kit_.busy() || kit_.refilling()) && waited < 30000; waited++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
   kit_.collect(takes_);
   for (int c = 0; c < NOutChansConnected(); c++) std::fill_n(outputs[c], frames, 0.);
   const uint32_t clicked = clicked_.exchange(0);

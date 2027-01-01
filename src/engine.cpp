@@ -134,21 +134,27 @@ Hit Engine::render(const drumform_request& r) {
     if (p.strength) for (const auto& m : p.color) append(key, m);
     if (key != c.finish_key) {
         c.finish_key.clear();
-        c.wave = finish(nets, colorize(c.mono, p), k, r.seed, r.width, r.hz, tail, c.pitch);
-        c.sculptor.emplace(c.wave);
+        c.sculptor = std::make_shared<Sculptor>(finish(nets, colorize(c.mono, p), k, r.seed, r.width, r.hz, tail, c.pitch));
         c.finish_key = key;
     }
     hit.pitch = c.pitch;
-    hit.times = c.sculptor->times;
-    hit.levels = c.sculptor->levels;
+    hit.sculptor = c.sculptor;
+    edit(hit, r);
+    return hit;
+}
 
+void edit(Hit& hit, const drumform_request& r) {
+    const Audio& wave = hit.sculptor->hit();
+    hit.times = hit.sculptor->times;
+    hit.levels = hit.sculptor->levels;
+    hit.limited.clear();
     bool timing = false, tone = false;
     for (double v : r.timing) timing |= v != 0;
     for (double v : r.tone) tone |= v != 0;
     Audio source;
     if (r.pinned || timing || tone) {
         Edits e;
-        const double last = (double)(c.wave[0].size() - 1 - PREROLL) * 1000 / RATE;
+        const double last = (double)(wave[0].size() - 1 - PREROLL) * 1000 / RATE;
         double before = 0;
         for (int i = 0; i < EDGES && (r.pinned || timing); i++) {
             const double want = (r.pinned ? r.pin_times[i] : hit.times[i]) * (1 + r.timing[i] / 100);
@@ -158,19 +164,18 @@ Hit Engine::render(const drumform_request& r) {
         e.absolute = r.pinned != 0;
         for (int i = 0; i < TONES; i++) e.tone[i] = r.tone[i], e.levels[i] = r.pin_levels[i] + r.tone[i];
         Limits limits;
-        source = c.sculptor->render(e, limits);
+        source = hit.sculptor->render(e, limits);
         const double top = peak(source);
         const double g = std::min(1.5, 0.8 / std::max(1e-12, top));
-        if (source != c.wave) for (auto& channel : source) for (auto& v : channel) v *= g;
+        if (source != wave) for (auto& channel : source) for (auto& v : channel) v *= g;
         if (limits.envelope) hit.limited.push_back("envelope");
         for (int i = 0; i < TONES; i++)
             if (limits.filter[i] || limits.clipped[i]) hit.limited.push_back(TONE_NAMES[i]);
     } else {
-        source = c.wave;
+        source = wave;
     }
     hit.audio = transpose(source, r.semitones, r.keep_envelope != 0);
     if (!(peak(hit.audio) <= 1)) throw std::runtime_error("The render is out of range");
-    return hit;
 }
 
 // ---- presets -----------------------------------------------------------------------------------
@@ -202,6 +207,8 @@ std::string preset_json(const drumform_request& r, const Plan& p, const std::str
     uint32_t timing = 0, tone = 0;
     for (int i = 0; i < EDGES; i++) timing |= (r.timing[i] != 0) << i;
     for (int i = 0; i < TONES; i++) tone |= (r.tone[i] != 0) << i;
+    Vec frozen(r.base, r.base + CONTROLS);
+    for (int i = 0; i < EDGES; i++) if (!(r.held >> i & 1)) frozen[i] = p.z[i]; // a held time may have moved them
     const auto flag = [](bool v) { return v ? "true" : "false"; };
     std::string s = "{\"format\":1,\"version\":\"1.0.0\",\"model\":" + quoted(model) + ",\"settings\":{\"instrument\":" + quoted(CLASSES[r.instrument]);
     s += ",\"prompt\":" + quoted(r.prompt ? r.prompt : "") + ",\"seed\":" + std::to_string(r.seed);
@@ -210,7 +217,7 @@ std::string preset_json(const drumform_request& r, const Plan& p, const std::str
     s += ",\"hz\":" + (r.hz > 0 ? number(r.hz) : "null") + ",\"semitones\":" + number(r.semitones);
     s += std::string(",\"keep_envelope\":") + flag(r.keep_envelope) + ",\"detail\":" + quoted(DETAIL_NAMES[(int)detail_of(r)]);
     s += ",\"tail\":" + quoted(TAIL_NAMES[(int)tail_of(r)]) + ",\"dips\":" + flag(r.dips) + ",\"knobs\":" + table(CONTROL_NAMES, CONTROLS, r.knobs, r.held);
-    s += ",\"frozen\":" + (r.frozen ? table(CONTROL_NAMES, CONTROLS, r.base, ALL) : "null");
+    s += ",\"frozen\":" + (r.frozen ? table(CONTROL_NAMES, CONTROLS, frozen, ALL) : "null");
     s += ",\"timing\":" + table(TIME_NAMES, EDGES, r.timing, timing) + ",\"tone\":" + table(TONE_NAMES, TONES, r.tone, tone) + ",\"pin\":";
     if (r.pinned) s += "{\"times\":" + table(TIME_NAMES, EDGES, r.pin_times, 7) + ",\"levels\":" + table(TONE_NAMES, TONES, r.pin_levels, 15) + "}";
     else s += "null";
@@ -227,14 +234,43 @@ struct drumform_engine { Engine engine; };
 
 namespace {
 struct Result : drumform_hit {
+    Hit made;
     VecF samples;
-    Audio exact; // for the WAV
-    std::string text[5];
+    std::string text[5], digest;
 };
-std::string joined(const std::vector<std::string>& v, const char* by) {
-    std::string s;
-    for (size_t i = 0; i < v.size(); i++) s += (i ? by : "") + v[i];
-    return s;
+drumform_hit* result(Hit hit, const drumform_request& r, const std::string& digest, int64_t start) {
+    auto out = std::make_unique<Result>();
+    const int channels = (int)hit.audio.size(), frames = (int)hit.audio[0].size();
+    out->samples.resize((size_t)channels * frames);
+    for (int c = 0; c < channels; c++)
+        for (int i = 0; i < frames; i++) out->samples[(size_t)i * channels + c] = (float)hit.audio[c][i];
+    const auto joined = [](const std::vector<std::string>& v, const char* by) {
+        std::string s;
+        for (size_t i = 0; i < v.size(); i++) s += (i ? by : "") + v[i];
+        return s;
+    };
+    out->text[0] = joined(hit.plan.cues, ", ");
+    out->text[1] = joined(hit.plan.unmatched, ", ");
+    out->text[2] = joined(hit.plan.notes, "\n");
+    out->text[3] = joined(hit.limited, ", ");
+    out->text[4] = preset_json(r, hit.plan, digest);
+    out->digest = digest;
+    out->frames = frames;
+    out->channels = channels;
+    out->audio = out->samples.data();
+    std::copy(hit.plan.z.begin(), hit.plan.z.end(), out->controls);
+    std::copy(hit.plan.proposal.begin(), hit.plan.proposal.end(), out->proposed);
+    std::copy(hit.times.begin(), hit.times.end(), out->times);
+    std::copy(hit.levels.begin(), hit.levels.end(), out->levels);
+    out->output_hz = hit.pitch.output;
+    out->cues = out->text[0].c_str();
+    out->unmatched = out->text[1].c_str();
+    out->notes = out->text[2].c_str();
+    out->limited = out->text[3].c_str();
+    out->preset = out->text[4].c_str();
+    out->made = std::move(hit);
+    out->seconds = (double)(ggml_time_us() - start) * 1e-6;
+    return out.release();
 }
 void report(char* error, size_t size, const char* message) {
     if (error && size) std::snprintf(error, size, "%s", message);
@@ -288,33 +324,23 @@ drumform_hit* drumform_render(drumform_engine* e, const drumform_request* r, dru
     try {
         const int64_t start = ggml_time_us();
         e->engine.nets.cancelled = cancel ? std::function<bool()>([=] { return cancel(user) != 0; }) : nullptr;
-        Hit hit = e->engine.render(*r);
-        auto out = std::make_unique<Result>();
-        const int channels = (int)hit.audio.size(), frames = (int)hit.audio[0].size();
-        out->samples.resize((size_t)channels * frames);
-        for (int c = 0; c < channels; c++)
-            for (int i = 0; i < frames; i++) out->samples[(size_t)i * channels + c] = (float)hit.audio[c][i];
-        out->exact = std::move(hit.audio);
-        out->text[0] = joined(hit.plan.cues, ", ");
-        out->text[1] = joined(hit.plan.unmatched, ", ");
-        out->text[2] = joined(hit.plan.notes, "\n");
-        out->text[3] = joined(hit.limited, ", ");
-        out->text[4] = preset_json(*r, hit.plan, e->engine.nets.digest());
-        out->frames = frames;
-        out->channels = channels;
-        out->audio = out->samples.data();
-        std::copy(hit.plan.z.begin(), hit.plan.z.end(), out->controls);
-        std::copy(hit.plan.proposal.begin(), hit.plan.proposal.end(), out->proposed);
-        std::copy(hit.times.begin(), hit.times.end(), out->times);
-        std::copy(hit.levels.begin(), hit.levels.end(), out->levels);
-        out->output_hz = hit.pitch.output;
-        out->cues = out->text[0].c_str();
-        out->unmatched = out->text[1].c_str();
-        out->notes = out->text[2].c_str();
-        out->limited = out->text[3].c_str();
-        out->preset = out->text[4].c_str();
-        out->seconds = (double)(ggml_time_us() - start) * 1e-6;
-        return out.release();
+        return result(e->engine.render(*r), *r, e->engine.nets.digest(), start);
+    } catch (const std::exception& x) {
+        report(error, size, x.what());
+        return nullptr;
+    }
+}
+drumform_hit* drumform_refinish(const drumform_hit* hit, const drumform_request* r, char* error, size_t size) {
+    try {
+        const int64_t start = ggml_time_us();
+        const Result& from = static_cast<const Result&>(*hit);
+        validate(*r);
+        Hit made;
+        made.plan = from.made.plan;
+        made.pitch = from.made.pitch;
+        made.sculptor = from.made.sculptor;
+        edit(made, *r);
+        return result(std::move(made), *r, from.digest, start);
     } catch (const std::exception& x) {
         report(error, size, x.what());
         return nullptr;
@@ -327,7 +353,7 @@ void drumform::write_wav(const std::string& path, const drumform_hit& hit, const
     std::string data, head;
     const auto put = [](std::string& s, uint32_t v, int bytes) { for (int i = 0; i < bytes; i++) s += (char)(v >> (8 * i)); };
     for (int i = 0; i < r.frames; i++)
-        for (const auto& c : r.exact) put(data, (uint32_t)(int32_t)std::nearbyint(c[i] * 8388607.0), 3);
+        for (const auto& c : r.made.audio) put(data, (uint32_t)(int32_t)std::nearbyint(c[i] * 8388607.0), 3);
     const uint32_t length = (uint32_t)data.size();
     if (length % 2) data += '\0';
     std::string extra = "DFRM";

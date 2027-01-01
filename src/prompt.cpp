@@ -636,10 +636,18 @@ Plan Reader::plan(const Request& r) {
         timing |= i < 3;
     }
     if (edited && timing) {
-        order_times(p.z, fixed, k, 0, LAST);
-        double t[3];
-        for (int i = 0; i < 3; i++) t[i] = center_[k * CONTROLS + i] + scale_[k * CONTROLS + i] * p.z[i];
-        if (!ordered(t) || t[2] > LAST + 1e-6) throw std::invalid_argument("Attack, body and decay cannot have those times together");
+        const auto possible = [&] {
+            order_times(p.z, fixed, k, 0, LAST);
+            double t[3];
+            for (int i = 0; i < 3; i++) t[i] = center_[k * CONTROLS + i] + scale_[k * CONTROLS + i] * p.z[i];
+            return ordered(t) && t[2] <= LAST + 1e-6;
+        };
+        bool ok = possible();
+        if (!ok && r.frozen) { // Drumform refuses this. Here a held time pushes the frozen ones along.
+            for (int i = 0; i < 3; i++) if (!locked[i] && !r.held[i]) fixed[i] = 0;
+            ok = possible();
+        }
+        if (!ok) throw std::invalid_argument("Attack, body and decay cannot have those times together");
     }
     for (auto& v : m.offset) v = (float)(v * r.amount);
     for (auto& v : m.shift) v = (float)(v * r.amount);

@@ -255,7 +255,9 @@ void solve4(double a[4][4], double* b, int n) {
 
 // A Kaiser-windowed sinc with soxr HQ's published targets: flat to 91.4% of the lower Nyquist,
 // 120 dB down by 100% of it. The kernel is tabulated finely enough for cubic interpolation.
-Vec resample(const Vec& x, double ratio) {
+Vec resample(const Vec& x, double ratio) { return std::move(resample(std::vector<Vec>{ x }, ratio)[0]); }
+std::vector<Vec> resample(const std::vector<Vec>& channels, double ratio) {
+    const size_t length = channels[0].size();
     const double low = std::min(1.0, 1.0 / ratio);      // the lower rate, relative to the input's
     const double pass = 0.9136, att = 126.0, beta = 0.1102 * (att - 8.7);
     const double cutoff = 0.5 * (1.0 + pass) * low;     // relative to the input's Nyquist
@@ -279,8 +281,8 @@ Vec resample(const Vec& x, double ratio) {
     const int reach = (int)std::floor(half), taps = 2 * reach + 2;
     Vec kernels(taps * std::max<size_t>(1, period));
     std::vector<char> ready(std::max<size_t>(1, period), 0);
-    const size_t n = (size_t)std::llround((double)x.size() / ratio);
-    Vec y(n);
+    const size_t n = (size_t)std::llround((double)length / ratio);
+    std::vector<Vec> y(channels.size(), Vec(n));
     for (size_t i = 0; i < n; i++) {
         const double pos = period ? (double)(i / period) * std::round(period * ratio) + (double)(i % period) * ratio : (double)i * ratio;
         const ptrdiff_t first = (ptrdiff_t)std::floor(pos) - reach;
@@ -297,13 +299,15 @@ Vec resample(const Vec& x, double ratio) {
             }
             if (period) ready[i % period] = 1;
         }
-        const int a = (int)std::max<ptrdiff_t>(0, -first), b = (int)std::min<ptrdiff_t>(taps, (ptrdiff_t)x.size() - first);
-        const double* in = x.data() + (first + a);
-        double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-        int k = a;
-        for (; k + 4 <= b; k += 4, in += 4) s0 += in[0] * w[k], s1 += in[1] * w[k + 1], s2 += in[2] * w[k + 2], s3 += in[3] * w[k + 3];
-        for (; k < b; k++, in++) s0 += in[0] * w[k];
-        y[i] = s0 + s1 + s2 + s3;
+        const int a = (int)std::max<ptrdiff_t>(0, -first), b = (int)std::min<ptrdiff_t>(taps, (ptrdiff_t)length - first);
+        for (size_t c = 0; c < channels.size(); c++) {
+            const double* in = channels[c].data() + (first + a);
+            double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+            int k = a;
+            for (; k + 4 <= b; k += 4, in += 4) s0 += in[0] * w[k], s1 += in[1] * w[k + 1], s2 += in[2] * w[k + 2], s3 += in[3] * w[k + 3];
+            for (; k < b; k++, in++) s0 += in[0] * w[k];
+            y[c][i] = s0 + s1 + s2 + s3;
+        }
     }
     return y;
 }

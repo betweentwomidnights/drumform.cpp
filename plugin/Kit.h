@@ -1,4 +1,4 @@
-// Kit.h: six pads that one worker thread keeps rendered. Nothing here depends on iPlug2.
+// Kit.h: six pads that a worker thread keeps rendered, with a second one for the finish of reloading pads. Nothing here depends on iPlug2.
 #pragma once
 
 #include "drumform.h"
@@ -26,7 +26,13 @@ struct PadRequest {
   // 1 each take is as new as a new seed.
   bool reload = false;
   double variation = 1;
-  bool sameSound(const PadRequest& other) const; // apart from reload and variation
+  // A request has three parts: the drum (its prompt and what a preset adds), the source (the seed and
+  // frozen controls that make one take) and the window's sliders. Of those, the finish needs no network.
+  bool sameDrum(const PadRequest& other) const;
+  bool sameSource(const PadRequest& other) const;
+  bool sameSettings(const PadRequest& other) const; // the sliders for the network, and variation
+  bool sameFinish(const PadRequest& other) const;   // timing, tone and transpose
+  bool sameSound(const PadRequest& other) const;    // apart from reload and variation
   bool operator==(const PadRequest& other) const {
     return reload == other.reload && variation == other.variation && sameSound(other);
   }
@@ -40,7 +46,10 @@ struct PadSample {
   PadRequest request;
   HitPtr hit;
   uint64_t serial = 0;
-  mutable std::atomic<uint64_t> struck{0}; // counts up with every strike, 0 for a take nobody heard yet
+  // Counts up with every strike, 0 for a take nobody heard yet. A take keeps it when its finish changes.
+  std::shared_ptr<std::atomic<uint64_t>> struck = std::make_shared<std::atomic<uint64_t>>(0);
+  mutable std::atomic<bool> stale{false}; // the network's sliders moved since it was made
+  mutable std::atomic<bool> rough{false}; // its finish could not change
 };
 using SamplePtr = std::shared_ptr<const PadSample>;
 using Takes = std::array<std::array<SamplePtr, TAKES>, PADS>;
@@ -71,13 +80,14 @@ public:
   HitPtr hit(int pad) const;
   std::string error(int pad) const;
   int fresh(int pad) const;         // takes nobody heard yet
-  SamplePtr heard(int pad) const;   // the last take a reloading pad played, or null
-  bool refilling() const;           // a reloading pad is about to run out of fresh takes
+  SamplePtr heard(int pad);         // the last take a reloading pad played, or null
+  bool refilling() const;           // a reloading pad is about to run out of fresh takes at its settings
 
   // Audio thread: picks up finished samples without waiting. The kit keeps a reference to each one
   // until the audio thread has let go, so memory is never freed there.
   void collect(Takes& current);
-  // The take to play now: the oldest one nobody heard yet, or else the one heard longest ago.
+  // The take to play now: the oldest one nobody heard yet, or else the one heard longest ago. While
+  // sliders move, the newest one nobody heard is the closest to them.
   SamplePtr strike(const Takes& takes, int pad);
 
 private:
@@ -85,25 +95,31 @@ private:
     PadRequest wanted;
     uint64_t revision = 0, done = 0;
     bool set = false;
-    bool stuck = false;    // a take failed, so wait for a change before trying again
+    bool stuck = false;    // a take failed (see `error`), so wait for a change before trying again
     uint64_t refilled = 0; // the serial of its latest take
     PadRequest request;    // the one that made `hit`
     HitPtr hit, anchor;    // takes vary around the anchor
+    PadRequest anchored;   // the one that made the anchor
+    SamplePtr followed;    // what heard() returned last
     std::string error;
   };
   struct Engine;
   static std::shared_ptr<Engine> open(const std::string& model, const std::string& device, std::string& error);
   void run();
+  void polish();
   int next() const; // a pad that needs rendering, or -1. Needs the lock.
+  SamplePtr unfinished(int& pad) const; // a take whose finish is behind the sliders, the next to play first
   int nextTake() const; // a reloading pad with room for a take, or -1. Needs the lock.
+  bool adjust(int pad, const PadRequest& request); // sliders moved while the pad reloads
   PadRequest vary(const Slot& slot, bool sameTiming);
   SamplePtr find(int pad, const PadRequest& request) const;
-  // Adds a take, or replaces them all.
+  // Adds a take, or replaces them all. Needs the lock.
   void publish(int pad, const std::shared_ptr<PadSample>& sample, bool alone);
+  void keep(const SamplePtr& sample);
 
   mutable std::mutex mutex_;
   std::condition_variable wake_;
-  std::thread worker_;
+  std::thread worker_, polisher_;
   std::array<Slot, PADS> slots_;
   std::string model_, device_, message_;
   uint64_t configured_ = 0;

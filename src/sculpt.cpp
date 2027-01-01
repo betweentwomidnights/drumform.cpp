@@ -358,9 +358,12 @@ Audio transpose(const Audio& x, double semitones, bool keep_envelope) {
         Vec s(pad, 0.0);
         s.insert(s.end(), c.begin(), c.end());
         s.resize(s.size() + 16, 0.0);
-        s = resample(s, ratio);
+        y.push_back(std::move(s));
+    }
+    y = resample(y, ratio);
+    for (auto& s : y) {
         s.resize(std::max(s.size(), (size_t)(start + count)), 0.0);
-        y.emplace_back(s.begin() + start, s.begin() + start + count);
+        s = Vec(s.begin() + start, s.begin() + start + count);
     }
     if (keep_envelope) preserve(x, y);
     const double top = peak(y);

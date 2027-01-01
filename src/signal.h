@@ -56,5 +56,6 @@ void solve4(double a[4][4], double* b, int n); // in place, partial pivoting
 
 // Band-limited playback rate change: output sample i reads the input at i * ratio.
 Vec resample(const Vec& x, double ratio);
+std::vector<Vec> resample(const std::vector<Vec>& channels, double ratio); // of equal length
 
 } // namespace drumform

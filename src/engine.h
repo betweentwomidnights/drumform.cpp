@@ -6,7 +6,7 @@
 #include "prompt.h"
 #include "sculpt.h"
 
-#include <optional>
+#include <memory>
 
 namespace drumform {
 
@@ -17,7 +17,11 @@ struct Hit {
     std::array<double, TONES> levels{};
     Pitch pitch;
     std::vector<std::string> limited;
+    std::shared_ptr<const Sculptor> sculptor; // the hit before the edits below
 };
+
+// Timing, tone and transposition, the edits that need no network. Fills in the audio from the sculptor.
+void edit(Hit& hit, const drumform_request& r);
 
 // core._noise: the generator's starting state for a seed.
 VecF body_noise(uint32_t seed);
@@ -36,9 +40,8 @@ private:
     struct Cache { // one per instrument, so a kit's pads do not evict each other
         std::string body_key, finish_key;
         Vec mono;
-        Audio wave;
         Pitch pitch;
-        std::optional<Sculptor> sculptor;
+        std::shared_ptr<const Sculptor> sculptor;
     };
     std::array<Cache, INSTRUMENTS> caches_;
 };

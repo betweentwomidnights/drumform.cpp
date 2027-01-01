@@ -2,15 +2,21 @@
 //   drumform-kit-test <model.gguf> [cpu]
 //   drumform-kit-test <model.gguf> ideas    renders every prompt the dice can roll
 //   drumform-kit-test <model.gguf> reload   plays pads that reload, for timing and order
+//   drumform-kit-test <model.gguf> automate [lane]   plays a pad that reloads while its sliders move
+//   drumform-kit-test <model.gguf> finish   compares edits to a finished hit with full renders
 //   drumform-kit-test <file or folder>      reads a preset or a kit, and prints it
 #include "Files.h"
 #include "Ideas.h"
 #include "Kit.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <set>
 
 static int failures = 0;
@@ -46,6 +52,36 @@ static int renderIdeas(const char* model) {
     }
   }
   drumform_close(engine);
+  std::printf(failures ? "%d failed\n" : "all passed\n", failures);
+  return failures != 0;
+}
+
+// The finish of a hit changes without the network, and the result is the same as a full render.
+static int refinish(const char* model) {
+  char error[512] = "";
+  for (const int instrument : {DRUMFORM_KICK, DRUMFORM_CYMBAL}) {
+    drumform_request r;
+    drumform_starter(&r, instrument);
+    auto* engine = drumform_open(model, "", 0, error, sizeof(error));
+    if (!engine) return std::printf("FAIL %s\n", error), 2;
+    auto* plain = drumform_render(engine, &r, nullptr, nullptr, error, sizeof(error));
+    const drumform_hit* from = plain;
+    std::vector<drumform_hit*> made;
+    for (int i = 0; i < 4; i++) {
+      r.tone[0] = i == 0 || i == 3 ? 4 : 0, r.timing[2] = i == 1 || i == 3 ? 40 : 0, r.semitones = i == 2 ? -7 : i == 3 ? 5 : 0;
+      auto* full = drumform_render(engine, &r, nullptr, nullptr, error, sizeof(error));
+      auto* quick = drumform_refinish(from, &r, error, sizeof(error)); // from the one before
+      static constexpr const char* names[] = {"tone", "timing", "transpose", "all three"};
+      std::printf("     %s %s in %.3f s\n", drumform_instrument_name(instrument), names[i], quick ? quick->seconds : 0);
+      expect(full && quick && full->frames == quick->frames && std::equal(full->audio, full->audio + full->frames * full->channels, quick->audio) &&
+             !std::strcmp(full->preset, quick->preset) && !std::strcmp(full->limited, quick->limited), "a new finish matches a full render");
+      drumform_hit_free(full);
+      if (quick) made.push_back(quick), from = quick;
+    }
+    for (auto* hit : made) drumform_hit_free(hit);
+    drumform_hit_free(plain);
+    drumform_close(engine);
+  }
   std::printf(failures ? "%d failed\n" : "all passed\n", failures);
   return failures != 0;
 }
@@ -122,7 +158,7 @@ static int reload(const char* model) {
   wait(kit);
   const auto fill = [&](int pad) {
     const auto start = Clock::now();
-    while (kit.fresh(pad) < TAKES - 1 && Clock::now() - start < std::chrono::seconds(60)) pause(.002);
+    while ((kit.refilling() || kit.fresh(pad) < TAKES - 1) && Clock::now() - start < std::chrono::seconds(60)) pause(.002);
     return std::chrono::duration<double>(Clock::now() - start).count();
   };
   double slowest = 0;
@@ -167,13 +203,14 @@ static int reload(const char* model) {
     kit.set(DRUMFORM_SNARE, request);
     fill(DRUMFORM_SNARE);
     const auto anchor = kit.hit(DRUMFORM_SNARE);
-    hit(DRUMFORM_SNARE);
+    auto before = hit(DRUMFORM_SNARE);
     double stray = 0;
     bool differ = true;
     for (int i = 0; i < 6; i++) {
       const auto sample = hit(DRUMFORM_SNARE);
       for (int c = 0; c < DRUMFORM_CONTROLS; c++) if (c != DRUMFORM_WIDTH) stray += std::abs(sample->hit->controls[c] - anchor->controls[c]) / 66;
-      differ = differ && sample->hit != anchor && sample->audio[0] != takes[DRUMFORM_SNARE][0]->audio[0];
+      differ = differ && sample->hit != anchor && sample->request.variation == variation && sample->audio[0] != before->audio[0];
+      before = sample;
     }
     std::printf("     variation %.2f strays %.3f on average\n", variation, stray);
     expect(differ && (variation ? stray > variation * .4 && stray < variation * 1.2 : stray < 1e-5), "takes stray as far as asked, and always differ");
@@ -220,6 +257,112 @@ static int reload(const char* model) {
   return failures != 0;
 }
 
+// Strikes a reloading pad while its sliders move the whole time, as automation does.
+static int automate(const char* model, const std::string& only) {
+  using Clock = std::chrono::steady_clock;
+  Kit kit;
+  Takes takes;
+  kit.setRate(48000);
+  std::array<PadRequest, PADS> requests;
+  for (int i = 0; i < PADS; i++) {
+    drumform_starter(&requests[i].settings, i);
+    requests[i].prompt = requests[i].settings.prompt;
+    kit.set(i, requests[i]);
+  }
+  kit.select(DRUMFORM_SNARE, true);
+  kit.configure(model, "");
+  kit.activate();
+  wait(kit);
+  struct Lane { const char* name; double variation; std::function<void(PadRequest&, double)> move; }; // from 0 to 1 and back
+  const Lane lanes[] = {
+      {"finish", 1, [](PadRequest& r, double x) { r.settings.tone[0] = std::round((x * 24 - 12) * 2) / 2; r.settings.timing[2] = std::round(x * 100 - 50); }},
+      {"transpose", 1, [](PadRequest& r, double x) { r.settings.semitones = std::round((x * 24 - 12) * 2) / 2; }},
+      {"controls", 1, [](PadRequest& r, double x) { r.settings.held = 1u << DRUMFORM_AIR; r.settings.knobs[DRUMFORM_AIR] = static_cast<float>(x * 6 - 3); }},
+      {"controls", .25, [](PadRequest& r, double x) { r.settings.held = 1u << DRUMFORM_AIR; r.settings.knobs[DRUMFORM_AIR] = static_cast<float>(x * 6 - 3); }},
+      {"timing", .25, [](PadRequest& r, double x) { r.settings.held = 1u << DRUMFORM_ATTACK; r.settings.knobs[DRUMFORM_ATTACK] = static_cast<float>(x * 6 - 3); }},
+      {"variation", 1, [](PadRequest& r, double x) { r.variation = std::round(x * 100) / 100; }},
+  };
+  for (const auto& lane : lanes)
+    if (only.empty() || only == lane.name) for (const double rate : {2., 8.}) { // strikes per second
+      auto request = requests[DRUMFORM_SNARE];
+      request.variation = lane.variation;
+      request.settings.seed = 100 + static_cast<uint32_t>(rate) + static_cast<uint32_t>(&lane - lanes) * 10;
+      kit.set(DRUMFORM_SNARE, request);
+      wait(kit);
+      const double render = kit.hit(DRUMFORM_SNARE)->seconds; // now, with whatever else the GPU has to do
+      request.reload = true;
+      const auto start = Clock::now();
+      const auto now = [&] { return std::chrono::duration<double>(Clock::now() - start).count(); };
+      std::set<uint32_t> heard; // by seed: the same take with other settings is not a new one
+      uint32_t last = 0;
+      int strikes = 0, repeats = 0;
+      double late = 0, worst = 0, failed = 0;
+      std::map<uint64_t, double> renders; // what each take took, by serial
+      std::vector<std::pair<double, PadRequest>> moves;
+      for (double next = 2; now() < 5;) {
+        if (const auto take = kit.heard(DRUMFORM_SNARE)) { // the window follows the take it heard
+          request.settings.seed = take->request.settings.seed;
+          request.settings.frozen = take->request.settings.frozen;
+          std::copy_n(take->request.settings.base, DRUMFORM_CONTROLS, request.settings.base);
+        }
+        const double x = std::abs(std::fmod(now() / 2, 2) - 1);
+        lane.move(request, x);
+        kit.set(DRUMFORM_SNARE, request);
+        moves.emplace_back(now(), request);
+        kit.collect(takes);
+        failed += !kit.error(DRUMFORM_SNARE).empty();
+        if (now() >= next) {
+          const auto sample = kit.strike(takes, DRUMFORM_SNARE);
+          renders.emplace(sample->serial, sample->hit->seconds);
+          const uint32_t seed = sample->request.settings.seed;
+          repeats += seed == last;
+          heard.insert(last = seed);
+          auto made = moves.rbegin(); // how long ago the sliders were where this take has them
+          while (made != moves.rend() && !(sample->request.sameSettings(made->second) && sample->request.sameFinish(made->second))) made++;
+          const double age = made == moves.rend() ? now() : now() - made->first;
+          late += age, worst = std::max(worst, age);
+          strikes++;
+          next += 1 / rate;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+      }
+      std::printf("     %-9s variation %.2f, %.0f a second: %2d strikes, %2d different, %d repeats", lane.name, lane.variation, rate, strikes, static_cast<int>(heard.size()), repeats);
+      std::printf(", a take renders in %.2f s, its settings are %.2f s old and %.2f at worst", render, late / strikes, worst);
+      double usual = 0;
+      for (const auto& r : renders) usual += r.second / renders.size();
+      std::printf(failed ? ", %.0f ticks with an error\n" : "\n", failed);
+      expect(!repeats && static_cast<int>(heard.size()) >= std::min<double>(strikes, 3 / std::max(render, usual) * .7), "reload keeps going while a slider moves");
+    }
+
+  // A pad whose slider moves leaves time for the others.
+  kit.select(DRUMFORM_SNARE, false);
+  auto moving = requests[DRUMFORM_SNARE], steady = requests[DRUMFORM_HAT];
+  moving.reload = steady.reload = true;
+  kit.set(DRUMFORM_SNARE, moving);
+  kit.set(DRUMFORM_HAT, steady);
+  wait(kit);
+  const auto start = Clock::now();
+  const auto now = [&] { return std::chrono::duration<double>(Clock::now() - start).count(); };
+  std::set<uint32_t> hats, snares;
+  int strikes = 0;
+  for (double next = 2; now() < 10;) {
+    moving.settings.held = 1u << DRUMFORM_AIR;
+    moving.settings.knobs[DRUMFORM_AIR] = static_cast<float>(std::sin(now()));
+    kit.set(DRUMFORM_SNARE, moving);
+    kit.collect(takes);
+    if (now() >= next) {
+      hats.insert(kit.strike(takes, DRUMFORM_HAT)->request.settings.seed);
+      snares.insert(kit.strike(takes, DRUMFORM_SNARE)->request.settings.seed);
+      strikes++, next += 1.25;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  std::printf("     %d strikes on two pads: %d different hats, %d different snares under a moving slider\n", strikes, static_cast<int>(hats.size()), static_cast<int>(snares.size()));
+  expect(static_cast<int>(hats.size()) >= strikes - 1 && static_cast<int>(snares.size()) >= strikes - 1, "a moving slider leaves time for the other pads");
+  std::printf(failures ? "%d failed\n" : "all passed\n", failures);
+  return failures != 0;
+}
+
 static int show(const std::string& path) {
   const auto print = [](const PadPreset& p) {
     const auto& r = p.request.settings;
@@ -240,6 +383,8 @@ int main(int argc, char** argv) {
   if (const auto type = std::filesystem::path(argv[1]).extension(); type != ".gguf") return show(argv[1]);
   if (argc > 2 && std::string(argv[2]) == "ideas") return renderIdeas(argv[1]);
   if (argc > 2 && std::string(argv[2]) == "reload") return reload(argv[1]);
+  if (argc > 2 && std::string(argv[2]) == "automate") return automate(argv[1], argc > 3 ? argv[3] : "");
+  if (argc > 2 && std::string(argv[2]) == "finish") return refinish(argv[1]);
   std::array<PadRequest, PADS> requests;
   const auto fill = [&](Kit& kit) {
     for (int i = 0; i < PADS; i++) {
