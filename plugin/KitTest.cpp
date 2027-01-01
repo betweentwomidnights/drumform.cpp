@@ -7,6 +7,8 @@
 //   drumform-kit-test <model.gguf> times    tries attack, body and decay in every combination
 //   drumform-kit-test <model.gguf> tune <file.safetensors>   plays a pad with a fine-tune
 //   drumform-kit-test <file or folder>      reads a preset or a kit, and prints it
+//   drumform-kit-test <new folder> download   downloads the model there, with interruptions
+#include "Download.h"
 #include "Files.h"
 #include "Ideas.h"
 #include "Kit.h"
@@ -22,6 +24,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <stdlib.h> // setenv
 
 static int failures = 0;
 static void expect(bool ok, const char* what) {
@@ -383,7 +386,8 @@ static int automate(const char* model, const std::string& only) {
       double late = 0, worst = 0, failed = 0;
       std::map<uint64_t, double> renders; // what each take took, by serial
       std::vector<std::pair<double, PadRequest>> moves;
-      for (double next = 2; now() < 5;) {
+      const double warm = std::max(2., render * 3); // until it holds several takes, which is later on a slow GPU
+      for (double next = warm; now() < warm + 3;) {
         if (const auto take = kit.heard(DRUMFORM_SNARE)) { // the window follows the take it heard
           request.settings.seed = take->request.settings.seed;
           request.settings.frozen = take->request.settings.frozen;
@@ -544,8 +548,68 @@ static int show(const std::string& path) {
   }
 }
 
+static void offline(bool on) { // curl goes through a proxy that is not there
+#if defined(_WIN32)
+  _putenv_s("https_proxy", on ? "http://127.0.0.1:9" : "");
+#else
+  on ? setenv("https_proxy", "http://127.0.0.1:9", 1) : unsetenv("https_proxy");
+#endif
+}
+
+static int download(const std::filesystem::path& folder) {
+  namespace fs = std::filesystem;
+  if (fs::exists(folder)) return std::printf("This needs a new folder\n"), 2;
+  const auto file = folder / Download::name, part = folder / (std::string(Download::name) + ".part");
+  const auto finish = [](Download& download) {
+    while (download.running()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::printf("     %s\n", download.message().c_str());
+  };
+  Download first;
+  offline(true);
+  first.start(folder);
+  finish(first);
+  expect(first.failed() && !fs::exists(part), "without a network it fails");
+  offline(false);
+
+  first.start(folder);
+  while (first.running() && first.progress() < .05f) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  first.stop();
+  finish(first);
+  const auto kept = fs::exists(part) ? fs::file_size(part) : 0;
+  expect(!first.failed() && kept > 0 && !fs::exists(file), "stopping keeps the part");
+  {
+    Download second, third;
+    second.start(folder);
+    while (second.running() && second.progress() < .1f) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    first.start(folder);
+    third.start(folder);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::printf("     %s\n     %s\n", second.message().c_str(), first.message().c_str());
+    expect(fs::file_size(part) > kept && first.message().find("another") == 0, "it carries on from there, and another one waits");
+  } // the one that downloads goes away
+  finish(first);
+  expect(!first.failed() && fs::exists(file) && fs::file_size(file) == Download::size, "the one that waited takes over");
+  expect(std::distance(fs::directory_iterator(folder), fs::directory_iterator()) == 1, "nothing else is left in the folder");
+  if (failures) return 1;
+
+  fs::rename(file, part);
+  {
+    std::fstream damaged(part, std::ios::in | std::ios::out | std::ios::binary);
+    damaged.seekp(Download::size / 2);
+    damaged.write("damage", 6);
+  }
+  const auto start = std::chrono::steady_clock::now();
+  first.start(folder);
+  finish(first);
+  std::printf("     checked in %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+  expect(first.failed() && !fs::exists(file) && !fs::exists(part), "a damaged download is deleted");
+  std::printf(failures ? "%d failed\n" : "all passed\n", failures);
+  return failures != 0;
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) return std::printf("drumform-kit-test <model.gguf> [cpu]\n"), 2;
+  if (argc > 2 && std::string(argv[2]) == "download") return download(std::filesystem::u8path(argv[1]));
   if (const auto type = std::filesystem::path(argv[1]).extension(); type != ".gguf") return show(argv[1]);
   if (argc > 2 && std::string(argv[2]) == "ideas") return renderIdeas(argv[1]);
   if (argc > 2 && std::string(argv[2]) == "reload") return reload(argv[1]);

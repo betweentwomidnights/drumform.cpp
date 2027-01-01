@@ -23,7 +23,7 @@ constexpr bool hostedPlugin = true;
 constexpr bool hostedPlugin = false;
 #endif
 constexpr int stateVersion = 3;
-enum Tags { kStatus = 1, kModelButton, kPrompt, kFineTune, kPrevious, kSeed, kWave, kSave, kNotes, kAbout, kDicePanel, kKitPanel,
+enum Tags { kStatus = 1, kProgress, kModelButton, kDownload, kDeviceChoice, kPrompt, kFineTune, kPrevious, kSeed, kWave, kSave, kNotes, kAbout, kDicePanel, kKitPanel,
             kPadTags, kPadReload = kPadTags + PADS, kTuneTo = kPadReload + PADS, kPadControls };
 
 constexpr const char* padNotes[PADS] = {"C1", "D1", "D#1", "F#1", "C#2", "A1"}; // with middle C as C3
@@ -93,6 +93,24 @@ void drawOutline(IGraphics& g, const IRECT& area, const std::vector<float>& peak
     g.FillRect(color, IRECT(area.L + i * width, area.MH() - half, area.L + i * width + std::max(1.f, width * .7f), area.MH() + half));
   }
 }
+
+// A thin line that fills while the model downloads.
+class ProgressLine : public IControl {
+public:
+  explicit ProgressLine(const IRECT& bounds) : IControl(bounds) {}
+  void setProgress(float progress) {
+    if (std::abs(progress - progress_) < .001f) return;
+    progress_ = progress;
+    SetDirty(false);
+  }
+  void Draw(IGraphics& g) override {
+    g.FillRect(ui::FrameSoft(), mRECT);
+    g.FillRect(ui::Red(), mRECT.GetFromLeft(mRECT.W() * progress_));
+  }
+
+private:
+  float progress_ = 0;
+};
 
 using Dropped = std::function<void(const std::vector<std::string>&)>;
 
@@ -783,21 +801,30 @@ void Drumform::editDice(const std::function<void(DiceList&)>& edit) {
 
 void Drumform::findModel() {
   try {
-    model_ = plug::environmentPath("DRUMFORM_MODEL");
-    if (model_.empty()) {
-      model_ = fs::u8path(firstLine(modelPointer()));
-    }
+    fs::path model = plug::environmentPath("DRUMFORM_MODEL");
+    if (model.empty()) model = fs::u8path(firstLine(modelPointer()));
     std::vector<fs::path> folders = {plug::applicationDataDirectory(PLUG_NAME) / "models", plug::moduleDirectory()};
     if (const std::string development = DRUMFORM_DEV_MODELS; !development.empty()) folders.push_back(fs::u8path(development));
     std::error_code error;
     for (const auto& folder : folders)
       for (const char* type : {"f16", "f32", "q8_0"}) {
         const auto file = folder / ("drumform-v1-" + std::string(type) + ".gguf");
-        if (!fs::is_regular_file(model_, error) && fs::is_regular_file(file, error)) model_ = file;
+        if (!fs::is_regular_file(model, error) && fs::is_regular_file(file, error)) model = file;
       }
-    if (!fs::is_regular_file(model_, error)) model_.clear();
+    if (fs::is_regular_file(model, error)) model_ = model;
   } catch (const std::exception& error) {
     notice_ = error.what();
+  }
+}
+
+void Drumform::downloadModel() {
+  if (download_.running()) return download_.stop();
+  notice_.clear();
+  try {
+    download_.start(plug::applicationDataDirectory(PLUG_NAME) / "models");
+  } catch (const std::exception& problem) {
+    notice_ = problem.what();
+    problem_ = true;
   }
 }
 
@@ -880,9 +907,13 @@ void Drumform::layout(IGraphics& graphics) {
   g->AttachControl(at(IRECT(left + 324, 19, left + 404, 43), new Switch(kFollow, "follow hits", false)))
       ->SetTooltip("Show each drum as it is hit. It holds still while the mouse is below the pads.");
   g->AttachControl(at(IRECT(right - 300, 17, right - 150, 43), new Button([this](IControl*) { chooseModel(); }, "model...", Button::Icon::none, 11.f)), kModelButton);
-  g->AttachControl(at(IRECT(right - 138, 17 - labelPitch, right, 43), new Choice(kDevice, "")))
+  g->AttachControl(at(IRECT(right - 138, 17 - labelPitch, right, 43), new Choice(kDevice, "")), kDeviceChoice)
       ->SetTooltip("A hit takes well under a second on a recent GPU, and several seconds on the CPU");
+  // In place of the device, which matters once there is a model.
+  g->AttachControl(at(IRECT(right - 138, 17, right, 43), new Button([this](IControl*) { downloadModel(); }, "", Button::Icon::none, 11.f)), kDownload)
+      ->SetTooltip("Gets drumform-v1-f16.gguf from thepatch/drumform-v1-GGUF on Hugging Face, once for every window and project");
   g->AttachControl(new ITextControl(IRECT(left, 47, right, 67), "", Label(12.f, COLOR_WHITE)), kStatus);
+  g->AttachControl(new ProgressLine(IRECT(left, 69, right, 71)), kProgress)->Hide(true);
 
   for (int pad = 0; pad < PADS; pad++)
     g->AttachControl(at(column(76, 96, PADS, pad), new PadControl(pad, [this](int p) { selectPad(p); chosen_ = std::chrono::steady_clock::now(); clicked_ |= 1u << p; }, dropped)), kPadTags + pad);
@@ -1161,8 +1192,13 @@ void Drumform::updateWindow(IGraphics& g) {
   const auto problem = kit_.error(selected_);
   std::string status;
   IColor color = COLOR_WHITE;
-  if (model_.empty()) status = "choose a drumform-v1 gguf model to start", color = ui::Red();
-  else if (state == Kit::State::failed) status = kit_.message(), color = ui::Red();
+  const bool downloading = model_.empty() && download_.running();
+  if (model_.empty()) {
+    status = download_.message();
+    if (!downloading && problem_ && !notice_.empty()) status = notice_, color = ui::Red();
+    else if (status.empty()) status = "download the model (" + std::to_string(Download::size / 1000000) + " MB) or choose a drumform-v1 gguf to start", color = ui::Red();
+    else if (download_.failed()) color = ui::Red();
+  } else if (state == Kit::State::failed) status = kit_.message(), color = ui::Red();
   else if (!problem.empty()) status = problem, color = ui::Red();
   else if (state != Kit::State::ready) status = "loading drumform...";
   else if (!notice_.empty() && problem_) status = notice_, color = ui::Red();
@@ -1176,7 +1212,16 @@ void Drumform::updateWindow(IGraphics& g) {
   setText(g, kStatus, status, color);
   auto* model = static_cast<ui::Button*>(g.GetControlWithTag(kModelButton));
   model->SetLabel(model_.empty() ? "choose model" : plug::utf8(model_.stem()).c_str());
-  model->SetActive(model_.empty());
+  const auto show = [&](int tag, bool visible) {
+    auto* control = g.GetControlWithTag(tag);
+    if (control->IsHidden() == visible) control->Hide(!visible);
+    return control;
+  };
+  show(kDeviceChoice, !model_.empty());
+  auto* download = static_cast<ui::Button*>(show(kDownload, model_.empty()));
+  download->SetLabel(downloading ? "cancel" : "download model");
+  download->SetActive(!downloading);
+  static_cast<ProgressLine*>(show(kProgress, downloading))->setProgress(download_.progress());
 
   std::string notes;
   if (hit && *hit->limited) notes = std::string("reached a limit: ") + hit->limited;
@@ -1210,6 +1255,11 @@ void Drumform::OnUIOpen() {
 void Drumform::OnIdle() {
   followTakes();
   publish(); // automation moves the parameters without touching the window
+  if (const auto now = std::chrono::steady_clock::now(); model_.empty() && now - looked_ > std::chrono::milliseconds(500)) {
+    looked_ = now;
+    findModel(); // this window's download, another's, or a file that someone put there
+  }
+  if (!model_.empty()) download_.stop();
   configureKit();
   if (auto* g = GetUI(); g && g->GetControlWithTag(kNotes)) updateWindow(*g);
 }

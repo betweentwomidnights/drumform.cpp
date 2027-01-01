@@ -4,18 +4,20 @@ A C++ port of Drumform, Sebastien Larivee's neural drum synthesizer:
   his project   https://github.com/sebastienlarivee/drumform
   this port     https://github.com/betweentwomidnights/drumform.cpp
 
-1. Download the model, drumform-v1-f16.gguf (304 MiB), once:
-   https://huggingface.co/thepatch/drumform-v1-GGUF
-
-2. Put it in this folder, which you may have to make:
-   Windows   %LOCALAPPDATA%\Drumform\models
-   macOS     ~/Library/Application Support/Drumform/models
-   Or keep it anywhere, and choose it in the window.
-
-3. For the VST3, copy Drumform.vst3 here and rescan your plug-ins:
+1. For the VST3, copy Drumform.vst3 here and rescan your plug-ins:
    Windows   C:\Program Files\Common Files\VST3
    macOS     ~/Library/Audio/Plug-Ins/VST3
    The standalone app runs from any folder.
+
+2. Open Drumform and click "download model". It gets the model (318 MB)
+   from Hugging Face, once for the plug-in and the app.
+
+To download the model yourself, get drumform-v1-f16.gguf from
+   https://huggingface.co/thepatch/drumform-v1-GGUF
+and put it in this folder, which you may have to make:
+   Windows   %LOCALAPPDATA%\Drumform\models
+   macOS     ~/Library/Application Support/Drumform/models
+Or keep it anywhere, and choose it in the window.
 
 The command line tool needs the model's path:
    drumform-cli snare snare.wav --prompt "short papery snare" -m drumform-v1-f16.gguf

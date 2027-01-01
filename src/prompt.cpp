@@ -1,6 +1,6 @@
 #include "prompt.h"
 #include "rng.h"
-#include "signal.h"
+#include "dsp.h"
 #include "text.h"
 #include "words_generated.h"
 

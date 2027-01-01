@@ -10,8 +10,10 @@ The model, its training and its sound are all Sebastien's work. Try his [Studio 
 
 [Releases](https://github.com/betweentwomidnights/drumform.cpp/releases) have the plug-in with its standalone app, and the command line tool, for Windows and for macOS 13.3 or later on Apple silicon.
 
-1. Download [`drumform-v1-f16.gguf`](https://huggingface.co/thepatch/drumform-v1-GGUF/resolve/main/drumform-v1-f16.gguf?download=true) and put it in `models` in the [settings folder](#plug-in), or choose it in the window.
-2. Copy `Drumform.vst3` to `C:\Program Files\Common Files\VST3` on Windows or `~/Library/Audio/Plug-Ins/VST3` on macOS.
+1. Copy `Drumform.vst3` to `C:\Program Files\Common Files\VST3` on Windows or `~/Library/Audio/Plug-Ins/VST3` on macOS. The app runs from any folder.
+2. Open Drumform and click **download model**. That is once per computer, and 318 MB.
+
+Or download [`drumform-v1-f16.gguf`](https://huggingface.co/thepatch/drumform-v1-GGUF/resolve/main/drumform-v1-f16.gguf?download=true) yourself, and put it in `models` in the [settings folder](#plug-in) or choose it in the window. The command line tool needs its path.
 
 ## Models
 
@@ -75,6 +77,8 @@ Run it without arguments for every option. WAVs carry their settings, so Drumfor
 
 The build makes a standalone app and a VST3 in `build-plugin/out`. ggml and its GPU backend are linked in, so there is nothing else to install. The plug-in looks for the model in `models` in its settings folder, or choose the file in the window.
 
+When there is no model, **download model** gets `drumform-v1-f16.gguf` from Hugging Face with the system's curl, and checks its size and SHA-256. Cancel keeps what has arrived, and the next download carries on from there. Other open windows load the model when it is done. Nothing is downloaded until you click.
+
 - **Pads** follow the General MIDI drum map: kick 36, snare 38, clap 39, hat 42, cymbal 49, perc 45. Velocity sets how loud a hit is, not its tone.
 - **The dice** rolls a prompt idea for the selected drum and keeps the seed. **New take** keeps the prompt and rolls the seed, and `<` goes back.
 - **The `...` button** edits the dice's prompts. Lists are text files in `Dice` in the settings folder, with a `[kick]` heading and so on, so you can also write or share them outside the plug-in.
@@ -123,7 +127,9 @@ A two-second hit on a laptop RTX 5070 and Core Ultra 9 275HX, once the model is 
 | CUDA | 0.5 to 0.9 s |
 | CPU, 8 threads | about 5 s |
 
-The first hit after starting takes a few seconds longer on Vulkan while it prepares shaders.
+On a MacBook Air with an M4, Metal takes 1.3 to 1.8 s, or about 3 s for hats and cymbals. The CPU takes about 16 s for a snare.
+
+The first hit after starting takes a few seconds longer on Vulkan while it prepares shaders. On macOS the first start of a new version takes 5 to 15 s longer for the same reason.
 
 ## Accuracy
 
