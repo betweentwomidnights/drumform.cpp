@@ -91,6 +91,11 @@ DRUMFORM_API drumform_engine* drumform_open(const char* model, const char* devic
 DRUMFORM_API void drumform_close(drumform_engine* engine);
 DRUMFORM_API const char* drumform_backend(const drumform_engine* engine);
 
+/* What a control's values stand for: center + value * scale. Attack, body and decay are in log2 of ms after
+ * the strike. Held times that cannot go together are fitted: the earlier one pushes the later ones.
+ * Returns 0 on success. */
+DRUMFORM_API int drumform_control_scale(const drumform_engine* engine, int instrument, int control, double* center, double* scale);
+
 DRUMFORM_API void drumform_defaults(drumform_request* request, int instrument);
 /* An example prompt, seed and suggest amount for the instrument, on top of the defaults. */
 DRUMFORM_API void drumform_starter(drumform_request* request, int instrument);

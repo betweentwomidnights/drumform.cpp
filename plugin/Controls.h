@@ -224,6 +224,15 @@ public:
   Slider(int param, const char* label, bool automatic = false)
       : IControl(IRECT(), param), label_(label), automatic_(automatic) {}
 
+  // For a slider that has to agree with others. `move` gets a value and whether the drag starts there, and
+  // returns the one to use. `undo` takes back what that did to the others. `show` is the text for a value.
+  struct Link {
+    std::function<double(double, bool)> move;
+    std::function<void()> undo;
+    std::function<std::string(double)> show;
+  };
+  void SetLink(Link link) { link_ = std::move(link); }
+
   void SetChosen(double value) {
     const auto position = static_cast<float>(GetParam()->ToNormalized(value));
     if (std::abs(position - chosen_) < .001f) return;
@@ -236,6 +245,7 @@ public:
     WDL_String value;
     GetParam()->GetDisplay(value);
     std::string shown = value.Get();
+    if (link_.show && !isAutomatic()) shown = link_.show(GetParam()->Value());
     const std::string unit = GetParam()->GetLabel();
     if (!unit.empty()) shown += unit == "%" ? unit : " " + unit;
     const IRECT track = trackRect();
@@ -258,21 +268,21 @@ public:
   }
 
   void OnMouseDown(float x, float, const IMouseMod& mod) override {
-    if (mod.L) setFrom(x);
+    if (mod.L) setFrom(x, true);
   }
 
   void OnMouseDrag(float x, float, float, float, const IMouseMod& mod) override {
-    if (mod.L) setFrom(x);
+    if (mod.L) setFrom(x, false);
   }
 
   void OnMouseDblClick(float, float, const IMouseMod&) override {
+    if (link_.undo) link_.undo(); // the first click moved this one
     SetValueToDefault();
   }
 
   void OnMouseWheel(float, float, const IMouseMod& mod, float d) override {
     const double step = 1. / std::max(1., (GetParam()->GetMax() - GetParam()->GetMin()) / GetParam()->GetStep());
-    SetValue(std::clamp((isAutomatic() ? chosen_ : GetValue()) + d * step * (mod.S ? 1. : 2.), lowest(), 1.));
-    SetDirty(true);
+    place((isAutomatic() ? chosen_ : GetValue()) + d * step * (mod.S ? 1. : 2.), true);
   }
 
 private:
@@ -283,9 +293,14 @@ private:
     return mRECT.GetReducedFromTop(labelPitch).GetHPadded(-7.f);
   }
 
-  void setFrom(float x) {
+  void setFrom(float x, bool start) {
     const IRECT track = trackRect();
-    SetValue(std::clamp<double>((x - track.L) / std::max(1.f, track.W()), lowest(), 1.));
+    place((x - track.L) / std::max(1.f, track.W()), start);
+  }
+  void place(double position, bool start) {
+    position = std::clamp(position, lowest(), 1.);
+    if (link_.move) position = GetParam()->ToNormalized(link_.move(GetParam()->FromNormalized(position), start));
+    SetValue(position);
     SetDirty(true);
   }
 
@@ -295,6 +310,7 @@ private:
   std::string label_;
   bool automatic_;
   float chosen_ = .5f;
+  Link link_;
 };
 
 // A line of text that turns into a text entry when clicked.

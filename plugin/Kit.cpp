@@ -193,6 +193,12 @@ std::string Kit::error(int pad) const {
   return slots_[pad].error;
 }
 
+bool Kit::times(int pad, drumform::Times& times) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  times = times_[pad];
+  return times.scale[0] > 0;
+}
+
 int Kit::next() const {
   for (int i = 0; i < (alone_ ? 1 : PADS); i++) {
     const int pad = (selected_ + i) % PADS;
@@ -382,6 +388,8 @@ void Kit::run() {
       lock.lock();
       if (configured_ != configured) continue;
       message_ = engine ? drumform_backend(engine->engine) : error;
+      for (int pad = 0; engine && pad < PADS; pad++)
+        for (int i = 0; i < 3; i++) drumform_control_scale(engine->engine, pad, DRUMFORM_ATTACK + i, &times_[pad].center[i], &times_[pad].scale[i]);
       state_ = engine ? State::ready : State::failed;
       continue;
     }

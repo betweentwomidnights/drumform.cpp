@@ -59,6 +59,7 @@ private:
   void followTakes();
   void remember(int pad, bool params);
   void setParam(int id, double value);
+  double moveTime(int pad, int which, double value, bool start); // attack, body and decay push each other
   void selectPad(int pad);
   void setSound(std::string prompt, uint32_t seed); // for the selected pad, and plays it once rendered
   void rollPrompt();
@@ -96,6 +97,7 @@ private:
   std::array<HitPtr, PADS> shown_;
   std::atomic<int> selected_{0};
   std::unique_lock<std::recursive_timed_mutex> opening_;
+  std::array<double, 3> grabbed_{}; // the times when a drag of one started
   std::chrono::steady_clock::time_point chosen_, jumped_; // when a pad was last clicked, and the last jump to one
   int audition_ = -1; // a pad to play when its render is done
   std::filesystem::path model_;

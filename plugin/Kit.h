@@ -2,6 +2,7 @@
 #pragma once
 
 #include "drumform.h"
+#include "times.h"
 
 #include <array>
 #include <atomic>
@@ -79,6 +80,7 @@ public:
   bool busy() const;
   HitPtr hit(int pad) const;
   std::string error(int pad) const;
+  bool times(int pad, drumform::Times& times) const; // what attack, body and decay stand for, once the model is loaded
   int fresh(int pad) const;         // takes nobody heard yet
   SamplePtr heard(int pad);         // the last take a reloading pad played, or null
   bool refilling() const;           // a reloading pad is about to run out of fresh takes at its settings
@@ -122,6 +124,7 @@ private:
   std::thread worker_, polisher_;
   std::array<Slot, PADS> slots_;
   std::string model_, device_, message_;
+  std::array<drumform::Times, PADS> times_;
   uint64_t configured_ = 0;
   double rate_ = 0;
   bool quit_ = false;

@@ -438,6 +438,19 @@ void Drumform::setParam(int id, double value) {
   if (auto* g = GetUI()) g->ForControlWithParam(id, [&](IControl* c) { c->SetValueFromDelegate(normalized); });
 }
 
+// Pushed sliders come back when the drag does.
+double Drumform::moveTime(int pad, int which, double value, bool start) {
+  if (start) for (int i = 0; i < 3; i++) grabbed_[i] = GetParam(param(pad, kControls + i))->Value();
+  drumform::Times times;
+  if (!kit_.times(pad, times)) return value;
+  std::array<bool, 3> held;
+  std::array<float, 3> z;
+  for (int i = 0; i < 3; i++) held[i] = i == which || grabbed_[i] > -3.05, z[i] = static_cast<float>(i == which ? value : grabbed_[i]);
+  times.fit(held, z.data(), which);
+  for (int i = 0; i < 3; i++) if (held[i] && i != which) setParam(param(pad, kControls + i), z[i]);
+  return z[which];
+}
+
 void Drumform::setSound(std::string prompt, uint32_t seed) {
   auto& pad = pads_[selected_];
   audition_ = selected_;
@@ -813,8 +826,8 @@ void Drumform::layout(IGraphics& graphics) {
     {kWidth, "width", "Stereo width. Zero is mono."},
     {kTranspose, "transpose", "Play the hit higher or lower"}};
   static constexpr Row controls[] = {
-    {kControls, "attack", "Time to the peak"}, {kControls + 1, "body", "How long the main part lasts"},
-    {kControls + 2, "decay", "How long the tail lasts"}, {kControls + 3, "bass", "Energy at the bottom"},
+    {kControls, "attack", "Time to the peak. Attack, body and decay push each other, as they have to come in that order."}, {kControls + 1, "body", "When half of the sound is over. Attack, body and decay push each other."},
+    {kControls + 2, "decay", "When nearly all of the sound is over. Attack, body and decay push each other."}, {kControls + 3, "bass", "Energy at the bottom"},
     {kControls + 4, "low mid", "Warmth and weight"}, {kControls + 5, "upper mid", "Presence"},
     {kControls + 6, "air", "Energy at the top"}, {kControls + 7, "ring", "Tone against noise"},
     {kControls + 8, "pitch", "The lowest strong pitch"}, {kControls + 9, "resonance", "How narrow the peaks are"},
@@ -835,6 +848,20 @@ void Drumform::layout(IGraphics& graphics) {
       g->AttachControl(at(column(332, 40, 5, i), new Slider(param(pad, first[i].which), first[i].label)), kPadControls + pad * kPadParams + first[i].which, group.c_str())
           ->SetTooltip(first[i].tip);
     add(controls, 11, 418, true);
+    for (int i = 0; i < 3; i++) {
+      ui::Slider::Link link;
+      link.move = [this, pad, i](double value, bool start) { return moveTime(pad, i, value, start); };
+      link.undo = [this, pad, i] { for (int j = 0; j < 3; j++) if (j != i) setParam(param(pad, kControls + j), grabbed_[j]); };
+      link.show = [this, pad, i](double value) {
+        drumform::Times times;
+        char text[32];
+        if (!kit_.times(pad, times)) return std::string();
+        const double ms = times.ms(i, value);
+        std::snprintf(text, sizeof(text), ms < 9.95 ? "%.1f ms" : "%.0f ms", ms);
+        return std::string(text);
+      };
+      static_cast<ui::Slider*>(g->GetControlWithTag(kPadControls + pad * kPadParams + kControls + i))->SetLink(std::move(link));
+    }
     add(finish, 8, 622, false);
     g->AttachControl(at(column(329, 42, 5, 4), new Choice(param(pad, kDetail), "detail")), kNoTag, group.c_str())
         ->SetTooltip("How the transient and treble are finished. The first choice is the instrument's default.");

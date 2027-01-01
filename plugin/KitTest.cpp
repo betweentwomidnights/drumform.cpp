@@ -4,10 +4,12 @@
 //   drumform-kit-test <model.gguf> reload   plays pads that reload, for timing and order
 //   drumform-kit-test <model.gguf> automate [lane]   plays a pad that reloads while its sliders move
 //   drumform-kit-test <model.gguf> finish   compares edits to a finished hit with full renders
+//   drumform-kit-test <model.gguf> times    tries attack, body and decay in every combination
 //   drumform-kit-test <file or folder>      reads a preset or a kit, and prints it
 #include "Files.h"
 #include "Ideas.h"
 #include "Kit.h"
+#include "engine.h"
 
 #include <chrono>
 #include <cmath>
@@ -82,6 +84,85 @@ static int refinish(const char* model) {
     drumform_hit_free(plain);
     drumform_close(engine);
   }
+  std::printf(failures ? "%d failed\n" : "all passed\n", failures);
+  return failures != 0;
+}
+
+static bool inOrder(const drumform::Times& t, const float* z) {
+  double at[3];
+  for (int i = 0; i < 3; i++) at[i] = t.center[i] + t.scale[i] * z[i];
+  return at[0] >= -2e-6 && at[1] >= at[0] - 2e-6 && at[2] >= at[1] - 2e-6 && at[2] <= drumform::Times::last() + 2e-6;
+}
+
+// Attack, body and decay have to come in order. Whatever is asked for, the plan is one that can be made.
+static int times(const char* model) {
+  using namespace drumform;
+  Engine engine(model, "", 0);
+  std::mt19937 random(1);
+  std::normal_distribution<float> normal;
+  constexpr int steps = 9;
+  int asked = 0, refused = 0, wrong = 0, touched = 0, clashes = 0, pushed = 0;
+  for (int pad = 0; pad < PADS; pad++) {
+    const Times t = engine.reader.timeline((Instrument)pad);
+    const auto fits = [&](const float* z) { return inOrder(t, z); };
+    for (int mask = 1; mask < 8; mask++)
+      for (int v = 0; v < steps * steps * steps; v++) {
+        const int step[3] = {v % steps, v / steps % steps, v / steps / steps};
+        bool repeat = false;
+        for (int i = 0; i < 3; i++) repeat |= !(mask >> i & 1) && step[i];
+        if (repeat) continue;
+        drumform::Request r;
+        r.instrument = (Instrument)pad;
+        r.seed = random() % 16; // the plan keeps its latest proposals
+        r.frozen = v & 1;
+        for (auto& b : r.base) b = static_cast<float>(clamp(normal(random), -3, 3));
+        for (int i = 0; i < 3; i++) r.held[i] = mask >> i & 1, r.knobs[i] = -3 + 6.f * step[i] / (steps - 1);
+        asked++;
+        try {
+          const Plan plan = engine.reader.plan(r);
+          wrong += !fits(plan.z.data());
+          bool same = true;
+          for (int i = 0; i < 3; i++) same &= !r.held[i] || plan.z[i] == r.knobs[i];
+          if (mask == 7) {
+            clashes += !fits(r.knobs.data());
+            touched += fits(r.knobs.data()) && !same;
+          }
+        } catch (const std::exception&) {
+          refused++;
+        }
+        // The window's side: the slider in hand stays, as far as its own limits go, and the rest make way.
+        for (int moved = 0; moved < 3; moved++) {
+          if (!r.held[moved]) continue;
+          auto z = r.knobs, alone = r.knobs;
+          t.fit({r.held[0], r.held[1], r.held[2]}, z.data(), moved);
+          std::array<bool, 3> only{};
+          only[moved] = true;
+          t.fit(only, alone.data(), moved);
+          pushed += std::abs(z[moved] - alone[moved]) > 1e-5f;
+          if (mask == 7) pushed += !fits(z.data());
+        }
+      }
+  }
+  std::printf("     %d combinations, %d of the %d with all three held clash\n", asked, clashes, PADS * steps * steps * steps);
+  expect(!refused && !wrong, "every combination gives times in order");
+  expect(!touched, "values that go together stay as they are");
+  expect(!pushed, "the slider in hand keeps its place");
+
+  for (int pad = 0; pad < PADS; pad++) // the worst ones, as sound
+    for (const bool reversed : {false, true}) {
+      drumform_request r;
+      drumform_starter(&r, pad);
+      r.held = 7;
+      for (int i = 0; i < 3; i++) r.knobs[i] = reversed ? 3.f - 3 * i : -3.f;
+      try {
+        const Hit hit = engine.render(r);
+        const bool ok = peak(hit.audio) > .1;
+        expect(ok && inOrder(engine.reader.timeline((Instrument)pad), hit.plan.z.data()), (std::string(drumform_instrument_name(pad)) + (reversed ? " from long to short renders" : " with all three at the bottom renders")).c_str());
+      } catch (const std::exception& error) {
+        std::printf("     %s\n", error.what());
+        expect(false, drumform_instrument_name(pad));
+      }
+    }
   std::printf(failures ? "%d failed\n" : "all passed\n", failures);
   return failures != 0;
 }
@@ -385,6 +466,7 @@ int main(int argc, char** argv) {
   if (argc > 2 && std::string(argv[2]) == "reload") return reload(argv[1]);
   if (argc > 2 && std::string(argv[2]) == "automate") return automate(argv[1], argc > 3 ? argv[3] : "");
   if (argc > 2 && std::string(argv[2]) == "finish") return refinish(argv[1]);
+  if (argc > 2 && std::string(argv[2]) == "times") return times(argv[1]);
   std::array<PadRequest, PADS> requests;
   const auto fill = [&](Kit& kit) {
     for (int i = 0; i < PADS; i++) {

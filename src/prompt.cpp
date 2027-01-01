@@ -642,12 +642,13 @@ Plan Reader::plan(const Request& r) {
             for (int i = 0; i < 3; i++) t[i] = center_[k * CONTROLS + i] + scale_[k * CONTROLS + i] * p.z[i];
             return ordered(t) && t[2] <= LAST + 1e-6;
         };
-        bool ok = possible();
-        if (!ok && r.frozen) { // Drumform refuses this. Here a held time pushes the frozen ones along.
+        const Dials asked = p.z;
+        if (!possible()) { // Drumform refuses these. Here the held times move as little as they can, and push the frozen ones.
+            p.z = asked;
+            timeline((Instrument)k).fit({ r.held[0], r.held[1], r.held[2] }, p.z.data());
             for (int i = 0; i < 3; i++) if (!locked[i] && !r.held[i]) fixed[i] = 0;
-            ok = possible();
+            if (!possible()) throw std::invalid_argument("Attack, body and decay cannot have those times together");
         }
-        if (!ok) throw std::invalid_argument("Attack, body and decay cannot have those times together");
     }
     for (auto& v : m.offset) v = (float)(v * r.amount);
     for (auto& v : m.shift) v = (float)(v * r.amount);

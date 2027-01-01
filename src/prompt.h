@@ -2,6 +2,7 @@
 #pragma once
 
 #include "nets.h"
+#include "times.h"
 
 #include <list>
 
@@ -42,6 +43,10 @@ public:
     void clear() { proposals_.clear(); }
     double center(Instrument k, int c) const { return center_[k * CONTROLS + c]; }
     double scale(Instrument k, int c) const { return scale_[k * CONTROLS + c]; }
+    Times timeline(Instrument k) const {
+        const double *m = &center_[k * CONTROLS], *s = &scale_[k * CONTROLS];
+        return { { m[0], m[1], m[2] }, { s[0], s[1], s[2] } };
+    }
 
 private:
     struct Cue { std::string term, name; int kind; double amount; std::vector<std::pair<std::string, double>> links; };

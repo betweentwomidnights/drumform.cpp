@@ -207,8 +207,8 @@ std::string preset_json(const drumform_request& r, const Plan& p, const std::str
     uint32_t timing = 0, tone = 0;
     for (int i = 0; i < EDGES; i++) timing |= (r.timing[i] != 0) << i;
     for (int i = 0; i < TONES; i++) tone |= (r.tone[i] != 0) << i;
-    Vec frozen(r.base, r.base + CONTROLS);
-    for (int i = 0; i < EDGES; i++) if (!(r.held >> i & 1)) frozen[i] = p.z[i]; // a held time may have moved them
+    Vec frozen(r.base, r.base + CONTROLS), knobs(r.knobs, r.knobs + CONTROLS);
+    for (int i = 0; i < EDGES; i++) (r.held >> i & 1 ? knobs : frozen)[i] = p.z[i]; // as they were fitted together
     const auto flag = [](bool v) { return v ? "true" : "false"; };
     std::string s = "{\"format\":1,\"version\":\"1.0.0\",\"model\":" + quoted(model) + ",\"settings\":{\"instrument\":" + quoted(CLASSES[r.instrument]);
     s += ",\"prompt\":" + quoted(r.prompt ? r.prompt : "") + ",\"seed\":" + std::to_string(r.seed);
@@ -216,7 +216,7 @@ std::string preset_json(const drumform_request& r, const Plan& p, const std::str
     s += ",\"amount\":" + number(r.amount) + ",\"suggest\":" + number(r.suggest) + ",\"width\":" + number(r.width);
     s += ",\"hz\":" + (r.hz > 0 ? number(r.hz) : "null") + ",\"semitones\":" + number(r.semitones);
     s += std::string(",\"keep_envelope\":") + flag(r.keep_envelope) + ",\"detail\":" + quoted(DETAIL_NAMES[(int)detail_of(r)]);
-    s += ",\"tail\":" + quoted(TAIL_NAMES[(int)tail_of(r)]) + ",\"dips\":" + flag(r.dips) + ",\"knobs\":" + table(CONTROL_NAMES, CONTROLS, r.knobs, r.held);
+    s += ",\"tail\":" + quoted(TAIL_NAMES[(int)tail_of(r)]) + ",\"dips\":" + flag(r.dips) + ",\"knobs\":" + table(CONTROL_NAMES, CONTROLS, knobs, r.held);
     s += ",\"frozen\":" + (r.frozen ? table(CONTROL_NAMES, CONTROLS, frozen, ALL) : "null");
     s += ",\"timing\":" + table(TIME_NAMES, EDGES, r.timing, timing) + ",\"tone\":" + table(TONE_NAMES, TONES, r.tone, tone) + ",\"pin\":";
     if (r.pinned) s += "{\"times\":" + table(TIME_NAMES, EDGES, r.pin_times, 7) + ",\"levels\":" + table(TONE_NAMES, TONES, r.pin_levels, 15) + "}";
@@ -291,6 +291,12 @@ drumform_engine* drumform_open(const char* model, const char* device, int thread
     }
 }
 void drumform_close(drumform_engine* e) { delete e; }
+int drumform_control_scale(const drumform_engine* e, int instrument, int control, double* center, double* scale) {
+    if (instrument < 0 || instrument >= INSTRUMENTS || control < 0 || control >= CONTROLS) return 1;
+    *center = e->engine.reader.center((Instrument)instrument, control);
+    *scale = e->engine.reader.scale((Instrument)instrument, control);
+    return 0;
+}
 const char* drumform_backend(const drumform_engine* e) { return e->engine.nets.backend().c_str(); }
 
 void drumform_defaults(drumform_request* r, int instrument) {
