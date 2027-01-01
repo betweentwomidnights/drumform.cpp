@@ -52,6 +52,8 @@ int padForNote(int note) {
 }
 
 fs::path modelPointer() { return plug::applicationDataDirectory(PLUG_NAME) / "model.txt"; }
+// Dice lists are settings, so they stay out of the music folder.
+std::string diceFolder() { return plug::utf8(plug::applicationDataDirectory(PLUG_NAME) / "Dice"); }
 fs::path dicePointer() { return plug::applicationDataDirectory(PLUG_NAME) / "dice.txt"; }
 std::string firstLine(const fs::path& path) {
   std::ifstream file(path);
@@ -625,7 +627,7 @@ void Drumform::saveKitAs(const std::string& typed) {
 DiceList Drumform::dice() {
   if (diceName_.empty()) return builtInDice();
   try {
-    return readDice(outputFolder("Dice"), diceName_);
+    return readDice(diceFolder(), diceName_);
   } catch (const std::exception& problem) { // such as a list that was deleted or renamed
     notice_ = problem.what();
     problem_ = true;
@@ -650,7 +652,7 @@ void Drumform::editDice(const std::function<void(DiceList&)>& edit) {
   try {
     auto list = dice();
     edit(list);
-    const auto folder = outputFolder("Dice");
+    const auto folder = diceFolder();
     const auto name = diceName_.empty() ? freeName("my dice", diceNames(folder)) : diceName_;
     writeDice(folder, name, list);
     if (name != diceName_) chooseDice(name);
@@ -728,10 +730,10 @@ std::string Drumform::savedFile(int index) {
   }
 }
 
-void Drumform::openOutputFolder(const char* inside) {
+void Drumform::openFolder(const std::string& folder) {
   try {
-    fs::create_directories(fs::u8path(outputFolder(inside)));
-    WDL_String path(outputFolder(inside).c_str());
+    fs::create_directories(fs::u8path(folder));
+    WDL_String path(folder.c_str());
     GetUI()->RevealPathInExplorerOrFinder(path);
   } catch (const std::exception& problem) {
     notice_ = problem.what();
@@ -791,7 +793,7 @@ void Drumform::layout(IGraphics& graphics) {
       ->SetTooltip("Save this hit in Music/Drumform. Drumform Studio can open the file and recall its settings.");
   g->AttachControl(at(IRECT(side + 62, 296, side + 116, 322), new Button([this](IControl*) { chooseFile(); }, "open", Button::Icon::none, 11.f)))
       ->SetTooltip("Open a saved hit or a Drumform Studio preset. You can also drop files, or a folder of them, on the window.");
-  g->AttachControl(at(IRECT(side + 124, 296, right, 322), new Button([this](IControl*) { openOutputFolder(); }, "folder", Button::Icon::none, 11.f)));
+  g->AttachControl(at(IRECT(side + 124, 296, right, 322), new Button([this](IControl*) { openFolder(outputFolder()); }, "folder", Button::Icon::none, 11.f)));
 
   const auto heading = [&](float top, const char* title, const char* help) {
     g->AttachControl(new IPanelControl(IRECT(left, top, right, top + 1), FrameSoft()));
@@ -882,22 +884,22 @@ void Drumform::layout(IGraphics& graphics) {
   prompts.act = [this, add] { add(pads_[selected_].sound.prompt); };
   prompts.menu = [this](IPopupMenu& menu) {
     menu.AddItem("built-in list", -1, diceName_.empty() ? IPopupMenu::Item::kChecked : IPopupMenu::Item::kNoFlags);
-    for (const auto& name : diceNames(outputFolder("Dice")))
+    for (const auto& name : diceNames(diceFolder()))
       menu.AddItem(name.c_str(), -1, name == diceName_ ? IPopupMenu::Item::kChecked : IPopupMenu::Item::kNoFlags);
     menu.AddSeparator();
     menu.AddItem("copy to a new list...");
     menu.AddItem("open the folder");
   };
   prompts.chosen = [this](int item) {
-    const auto names = diceNames(outputFolder("Dice"));
+    const auto names = diceNames(diceFolder());
     const int count = static_cast<int>(names.size());
     if (item <= count) chooseDice(item ? names[item - 1] : "");
-    else if (item == count + 3) openOutputFolder("Dice");
+    else if (item == count + 3) openFolder(diceFolder());
     return item == count + 2;
   };
   prompts.named = [this](const std::string& typed) {
     try {
-      const auto folder = outputFolder("Dice");
+      const auto folder = diceFolder();
       const auto name = freeName(typed, diceNames(folder));
       writeDice(folder, name, dice());
       chooseDice(name);
@@ -925,7 +927,7 @@ void Drumform::layout(IGraphics& graphics) {
     g->GetControlWithTag(kKitPanel)->Hide(true);
   };
   kits.enter = [this](const std::string& name) { saveKitAs(name); };
-  kits.act = [this] { openOutputFolder("Kits"); };
+  kits.act = [this] { openFolder(outputFolder("Kits")); };
   g->AttachControl(new ListPanel(g->GetBounds(), kits), kKitPanel)->Hide(true);
   g->AttachControl(new AboutPanel(g->GetBounds()), kAbout)->Hide(true);
   for (auto& hit : shown_) hit.reset();

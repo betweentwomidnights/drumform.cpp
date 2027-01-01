@@ -80,7 +80,7 @@ private:
 
   std::string outputFolder(const char* inside = nullptr) const;
   std::string savedFile(int pad); // writes the hit once
-  void openOutputFolder(const char* inside = nullptr);
+  void openFolder(const std::string& folder);
 
   struct Pad {
     Sound sound;

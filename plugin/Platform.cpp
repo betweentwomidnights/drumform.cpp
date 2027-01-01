@@ -2,6 +2,7 @@
 #include "Platform.h"
 
 #include <cstdlib>
+#include <fstream>
 #include <stdexcept>
 #include <vector>
 
@@ -97,11 +98,26 @@ std::filesystem::path applicationDataDirectory(const std::string& product) {
   return home() / "Library" / "Application Support" / std::filesystem::u8path(product);
 #else
   const auto data = environmentPath("XDG_DATA_HOME");
-  return (data.empty() ? home() / ".local" / "share" : data) / std::filesystem::u8path(product);
+  return (data.is_absolute() ? data : home() / ".local" / "share") / std::filesystem::u8path(product);
 #endif
 }
 
-std::filesystem::path musicDirectory() { return home() / "Music"; }
+std::filesystem::path musicDirectory() {
+#if !defined(__APPLE__)
+  // Linux desktops name this folder in the user's language, as XDG_MUSIC_DIR="$HOME/Musik".
+  const auto settings = environmentPath("XDG_CONFIG_HOME");
+  std::ifstream file((settings.is_absolute() ? settings : home() / ".config") / "user-dirs.dirs");
+  const std::string key = "XDG_MUSIC_DIR=\"", variable = "$HOME/";
+  for (std::string line; std::getline(file, line);) {
+    if (line.compare(0, key.size(), key)) continue;
+    const auto value = line.substr(key.size(), line.find('"', key.size()) - key.size());
+    if (!value.compare(0, variable.size(), variable) && value.size() > variable.size())
+      return home() / std::filesystem::u8path(value.substr(variable.size()));
+    if (const auto path = std::filesystem::u8path(value); path.is_absolute()) return path;
+  }
+#endif
+  return home() / "Music";
+}
 #endif
 
 std::string utf8(const std::filesystem::path& path) {

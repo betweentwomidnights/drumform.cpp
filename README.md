@@ -57,11 +57,11 @@ Run it without arguments for every option. WAVs carry their settings, so Drumfor
 cd plugin/vendor/iPlug2/Dependencies/IPlug && ./download-vst3-sdk.sh
 ```
 
-Copy `Drumform.vst3` to `C:\Program Files\Common Files\VST3`. ggml and its Vulkan backend are linked in, so there is nothing else to install. The plug-in looks for the model in `%LOCALAPPDATA%\Drumform\models`, or choose the file in the window.
+Copy `Drumform.vst3` to `C:\Program Files\Common Files\VST3`. ggml and its Vulkan backend are linked in, so there is nothing else to install. The plug-in looks for the model in `models` in its settings folder, or choose the file in the window.
 
 - **Pads** follow the General MIDI drum map: kick 36, snare 38, clap 39, hat 42, cymbal 49, perc 45.
 - **The dice** rolls a prompt idea for the selected drum and keeps the seed. **New take** keeps the prompt and rolls the seed, and `<` goes back.
-- **The `...` button** edits the dice's prompts. Lists are text files in `Music\Drumform\Dice`, with a `[kick]` heading and so on, so you can also write or share them outside the plug-in.
+- **The `...` button** edits the dice's prompts. Lists are text files in `Dice` in the settings folder, with a `[kick]` heading and so on, so you can also write or share them outside the plug-in.
 - **Reload every hit** plays another take of the prompt on every strike. Takes are rendered ahead and swapped in at the strike, so there is no wait. When you play faster than the GPU renders, it repeats the take you heard longest ago. Lower **variation** to stay closer to the sound you started from, and switch reload off to keep the last take you heard. A bounce waits for the network, so every hit in it is a new take and not one you heard before.
 - **One drum** makes every note play the selected drum and renders only that one. Use it to put a Drumform on each pad of an Ableton Drum Rack, with its own effects and macros.
 - **Controls** on auto follow the prompt and seed. Drag one to hold it there, and double-click to let it go.
@@ -69,6 +69,14 @@ Copy `Drumform.vst3` to `C:\Program Files\Common Files\VST3`. ggml and its Vulka
 - **Open** or drop a WAV or preset from Drumform Studio to load it on its drum's pad. Studio opens the files saved here too. Sounds made with a fine-tuned kit do not load yet.
 - **Kits** save all six pads as a folder of WAVs in `Music\Drumform\Kits`. Any folder of Drumform files loads as a kit.
 - Projects store the settings, not the audio, and render the kit again when they open.
+
+Saved hits and kits go to your music folder. Everything else is in the settings folder:
+
+| System | Settings folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Drumform` |
+| macOS | `~/Library/Application Support/Drumform` |
+| Linux | `$XDG_DATA_HOME/Drumform`, or `~/.local/share/Drumform` when that is not set |
 
 Add `-DDRUMFORM_EMBED_DEV_PATHS=OFF` for builds you share. Development builds also look for models in this checkout, which puts its path in the binary.
 

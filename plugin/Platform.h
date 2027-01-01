@@ -13,8 +13,9 @@ std::filesystem::path environmentPath(const char* name);
 // executable, or a plug-in's module.
 std::filesystem::path moduleDirectory();
 
-// Per-user folders. Application data is %LOCALAPPDATA%\<product> on Windows
-// and ~/Library/Application Support/<product> on macOS.
+// Per-user folders. Application data is %LOCALAPPDATA%\<product> on Windows,
+// ~/Library/Application Support/<product> on macOS, and $XDG_DATA_HOME/<product>
+// or ~/.local/share/<product> on Linux.
 std::filesystem::path applicationDataDirectory(const std::string& product);
 std::filesystem::path musicDirectory();
 
