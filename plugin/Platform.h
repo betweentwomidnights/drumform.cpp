@@ -19,6 +19,9 @@ std::filesystem::path moduleDirectory();
 std::filesystem::path applicationDataDirectory(const std::string& product);
 std::filesystem::path musicDirectory();
 
+// Where Drumform Studio keeps fine-tunes, by the rule in its studio/server.py.
+std::filesystem::path studioKitDirectory();
+
 // UTF-8 text of a path.
 std::string utf8(const std::filesystem::path& path);
 

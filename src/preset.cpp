@@ -189,7 +189,7 @@ Preset read_preset(const std::string& path) {
     if (p.json.kind != Json::Object || number(p.json, "format", 0) != 1 || !s || s->kind != Json::Object)
         throw std::runtime_error("This is not a Drumform v1 preset");
     if (const Json* model = p.json.find("model")) p.model = model->text;
-    if (p.model.find('+') != std::string::npos) throw std::runtime_error("This sound needs a fine-tuned Drumform kit, which the plug-in cannot load yet");
+    if (const size_t plus = p.model.find('+'); plus != std::string::npos) p.adapter = p.model.substr(plus + 1), p.model.resize(plus);
     if (s->find("shapeSeed") || flag(*s, "linked", false)) throw std::runtime_error("This preset is from an older Drumform");
 
     const Json* name = s->find("instrument");

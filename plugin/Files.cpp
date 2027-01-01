@@ -37,11 +37,19 @@ std::string number(double value) {
   std::replace(text, text + std::char_traits<char>::length(text), ',', '.'); // hosts can change the decimal point
   return text;
 }
+// Studio's rule for the names of fine-tunes.
+std::string plainName(const std::string& text) {
+  std::string name;
+  for (const char c : text)
+    if (static_cast<unsigned char>(c) < 128 && (std::isalnum(static_cast<unsigned char>(c)) || c == ' ' || c == '_' || c == '-')) name += c;
+  name = trim(name).substr(0, 48);
+  return name.empty() ? "Kit" : name;
+}
 std::string tagged(const PadPreset& preset, const drumform_hit& hit) {
   std::string json = hit.preset;
   json.pop_back();
   return json + ",\"pad\":{\"level\":" + number(preset.level) + ",\"reload\":" + (preset.request.reload ? "true" : "false") +
-         ",\"variation\":" + number(preset.request.variation) + "}}";
+         ",\"variation\":" + number(preset.request.variation) + (preset.fineTune.empty() ? "" : ",\"fineTune\":\"" + plainName(preset.fineTuneName) + "\"") + "}}";
 }
 constexpr const char* title = "# Drumform dice. One prompt per line, under its drum.";
 } // namespace
@@ -51,7 +59,7 @@ PadPreset readPreset(const std::string& path) {
   PadPreset preset;
   preset.request.settings = read.request;
   preset.request.prompt = read.prompt;
-  preset.model = read.model;
+  preset.fineTune = read.adapter;
   if (const auto* pad = read.json.find("pad")) {
     preset.ours = true;
     const auto value = [&](const char* name, double fallback) {
@@ -61,6 +69,7 @@ PadPreset readPreset(const std::string& path) {
     preset.level = std::clamp(value("level", 0), -40., 6.);
     preset.request.reload = value("reload", 0) != 0;
     preset.request.variation = std::clamp(value("variation", 1), 0., 1.);
+    if (const auto* name = pad->find("fineTune"); name && !preset.fineTune.empty()) preset.fineTuneName = plainName(name->text);
   }
   return preset;
 }
@@ -128,6 +137,42 @@ std::vector<PadPreset> readKit(const std::string& folder) {
   }
   if (kit.empty()) throw std::runtime_error("No Drumform sounds in this folder");
   return kit;
+}
+
+static FineTune readFineTune(const fs::path& path) {
+  char error[512] = "";
+  FineTune tune;
+  tune.adapter = AdapterPtr(drumform_adapter_open(utf8(path).c_str(), error, sizeof(error)),
+                            [](const drumform_adapter* a) { drumform_adapter_close(const_cast<drumform_adapter*>(a)); });
+  if (!tune.adapter) throw std::runtime_error(error);
+  tune.name = utf8(path.stem());
+  const auto end = "-" + std::string(drumform_adapter_id(tune.adapter.get()), 12);
+  if (tune.name.size() > end.size() && !tune.name.compare(tune.name.size() - end.size(), end.size(), end)) tune.name.resize(tune.name.size() - end.size());
+  return tune;
+}
+
+std::vector<FineTune> fineTunes(const std::string& folder) {
+  std::vector<FineTune> found;
+  for (const auto& entry : entries(folder)) {
+    if (lower(utf8(entry.extension())) != ".safetensors") continue;
+    try {
+      found.push_back(readFineTune(entry));
+    } catch (const std::exception&) {
+      // Studio skips these too.
+    }
+  }
+  return found;
+}
+
+FineTune addFineTune(const std::string& folder, const std::string& path) {
+  auto tune = readFineTune(fs::u8path(path));
+  const std::string id = drumform_adapter_id(tune.adapter.get());
+  for (const auto& known : fineTunes(folder)) if (id == drumform_adapter_id(known.adapter.get())) return known;
+  tune.name = plainName(tune.name);
+  const auto directory = fs::u8path(folder);
+  fs::create_directories(directory);
+  fs::copy_file(fs::u8path(path), directory / (tune.name + "-" + id.substr(0, 12) + ".safetensors"));
+  return tune;
 }
 
 DiceList builtInDice() {

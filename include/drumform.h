@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define DRUMFORM_API_VERSION 1
+#define DRUMFORM_API_VERSION 2
 #define DRUMFORM_RATE 44100
 #define DRUMFORM_PREROLL 256     /* samples before the strike */
 #define DRUMFORM_CONTROLS 12
@@ -38,6 +38,9 @@ enum { DRUMFORM_DETAIL_AUTO = -1, DRUMFORM_DETAIL_PLAIN, DRUMFORM_DETAIL_MICRO, 
 
 /* Two seconds, or up to six for cymbals. Auto is natural for cymbals and fixed for the rest. */
 enum { DRUMFORM_TAIL_AUTO = -1, DRUMFORM_TAIL_FIXED, DRUMFORM_TAIL_NATURAL, DRUMFORM_TAIL_MOTION };
+
+/* A fine-tune for one instrument, made with Drumform's training/finetune.py. */
+typedef struct drumform_adapter drumform_adapter;
 
 typedef struct drumform_request {
     uint32_t size;              /* sizeof(drumform_request), set by drumform_defaults */
@@ -61,6 +64,7 @@ typedef struct drumform_request {
     double tone[4];             /* bass, low mid, upper mid and air of the finished hit, -12 to 12 dB */
     int32_t pinned;             /* measure timing and tone from pin_*, such as an earlier hit's values */
     double pin_times[3], pin_levels[4];
+    const drumform_adapter* adapter; /* NULL for none. Its own timbre takes the place of a style seed. */
 } drumform_request;
 
 typedef struct drumform_hit {
@@ -95,6 +99,12 @@ DRUMFORM_API const char* drumform_backend(const drumform_engine* engine);
  * the strike. Held times that cannot go together are fitted: the earlier one pushes the later ones.
  * Returns 0 on success. */
 DRUMFORM_API int drumform_control_scale(const drumform_engine* engine, int instrument, int control, double* center, double* scale);
+
+/* Reads a .safetensors fine-tune. It belongs to no engine, and has to stay open while a request uses it. */
+DRUMFORM_API drumform_adapter* drumform_adapter_open(const char* path, char* error, size_t error_size);
+DRUMFORM_API void drumform_adapter_close(drumform_adapter* adapter);
+DRUMFORM_API int drumform_adapter_instrument(const drumform_adapter* adapter);
+DRUMFORM_API const char* drumform_adapter_id(const drumform_adapter* adapter); /* the file's SHA-256, as presets name it */
 
 DRUMFORM_API void drumform_defaults(drumform_request* request, int instrument);
 /* An example prompt, seed and suggest amount for the instrument, on top of the defaults. */

@@ -21,6 +21,7 @@ static const char USAGE[] =
     "  --knob NAME=X          hold a control at -3 to 3: attack body decay bass low_mid upper_mid air\n"
     "                         ring pitch resonance crest\n"
     "  --style-seed N         a second seed for timbre alone\n"
+    "  --adapter FILE         a fine-tune for this instrument, .safetensors\n"
     "  --width X              stereo side share, 0 or 0.003 to 0.4\n"
     "  --hz X                 kick pitch, 32 to 146\n"
     "  --semitones X          transpose, -12 to 12\n"
@@ -52,7 +53,7 @@ static int pick(const std::string& s, const std::vector<const char*>& names) {
 
 static int run(const std::vector<std::string>& a) {
     std::vector<std::string> files;
-    std::string model = std::getenv("DRUMFORM_MODEL") ? std::getenv("DRUMFORM_MODEL") : "models/drumform-v1-f16.gguf", device, prompt;
+    std::string model = std::getenv("DRUMFORM_MODEL") ? std::getenv("DRUMFORM_MODEL") : "models/drumform-v1-f16.gguf", device, prompt, adapter;
     std::vector<const char*> instruments, controls;
     for (int i = 0; i < DRUMFORM_INSTRUMENTS; i++) instruments.push_back(drumform_instrument_name(i));
     for (int i = 0; i < DRUMFORM_CONTROLS; i++) controls.push_back(drumform_control_name(i));
@@ -92,6 +93,7 @@ static int run(const std::vector<std::string>& a) {
         else if (o == "--suggest") r.suggest = number(value());
         else if (o == "--knob") { const double v = pair(controls, j); r.knobs[j] = (float)v; r.held |= 1u << j; }
         else if (o == "--style-seed") r.style_seed = whole(value());
+        else if (o == "--adapter") adapter = value();
         else if (o == "--width") r.width = number(value());
         else if (o == "--hz") r.hz = number(value());
         else if (o == "--semitones") r.semitones = number(value());
@@ -108,6 +110,7 @@ static int run(const std::vector<std::string>& a) {
     if (files.size() != 1 || count < 1) throw std::runtime_error("Give one output file. Run without arguments for help.");
 
     char error[512] = "";
+    if (!adapter.empty() && !(r.adapter = drumform_adapter_open(adapter.c_str(), error, sizeof error))) throw std::runtime_error(error);
     drumform_engine* e = drumform_open(model.c_str(), device.c_str(), threads, error, sizeof error);
     if (!e) throw std::runtime_error(error);
     std::fprintf(stderr, "%s\n", drumform_backend(e));
@@ -130,6 +133,7 @@ static int run(const std::vector<std::string>& a) {
         drumform_hit_free(hit);
     }
     drumform_close(e);
+    drumform_adapter_close(const_cast<drumform_adapter*>(r.adapter));
     return status;
 }
 

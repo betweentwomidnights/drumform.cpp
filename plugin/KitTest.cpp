@@ -5,10 +5,12 @@
 //   drumform-kit-test <model.gguf> automate [lane]   plays a pad that reloads while its sliders move
 //   drumform-kit-test <model.gguf> finish   compares edits to a finished hit with full renders
 //   drumform-kit-test <model.gguf> times    tries attack, body and decay in every combination
+//   drumform-kit-test <model.gguf> tune <file.safetensors>   plays a pad with a fine-tune
 //   drumform-kit-test <file or folder>      reads a preset or a kit, and prints it
 #include "Files.h"
 #include "Ideas.h"
 #include "Kit.h"
+#include "adapter.h"
 #include "engine.h"
 
 #include <chrono>
@@ -201,7 +203,7 @@ static void testFiles(const Kit& kit, const std::array<PadRequest, PADS>& reques
   }
   expect(same, "a kit reads back, around files that are not ours");
   for (const char* bad : {"{", "[]", "{\"format\":1}", "{\"format\":2,\"settings\":{\"instrument\":\"kick\"}}", "{\"format\":1,\"settings\":{\"instrument\":\"gong\"}}",
-                          "{\"format\":1,\"settings\":{\"instrument\":\"kick\",\"seed\":1e99}}", "{\"format\":1,\"model\":\"a+b\",\"settings\":{\"instrument\":\"kick\"}}"}) {
+                          "{\"format\":1,\"settings\":{\"instrument\":\"kick\",\"seed\":1e99}}", "{\"format\":1,\"settings\":{\"instrument\":\"kick\",\"knobs\":{\"air\":\"x\"}}}"}) {
     std::ofstream(root / "bad.json") << bad;
     bool refused = false;
     try { readPreset((root / "bad.json").string()); } catch (const std::exception&) { refused = true; }
@@ -445,6 +447,88 @@ static int automate(const char* model, const std::string& only) {
   return failures != 0;
 }
 
+static int fineTune(const char* model, const char* path) {
+  namespace fs = std::filesystem;
+  expect(drumform::sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" &&
+         drumform::sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "hashes are right");
+  const auto folder = fs::temp_directory_path() / "drumform-tune-test";
+  fs::remove_all(folder);
+  const auto kits = (folder / "kits").string(), hits = (folder / "hits").string();
+  const auto tune = addFineTune(kits, path);
+  const std::string id = drumform_adapter_id(tune.adapter.get());
+  const int pad = drumform_adapter_instrument(tune.adapter.get());
+  addFineTune(kits, path);
+  const auto listed = fineTunes(kits);
+  expect(listed.size() == 1 && listed[0].name == tune.name && id == drumform_adapter_id(listed[0].adapter.get()) &&
+         fs::exists(fs::path(kits) / (tune.name + "-" + id.substr(0, 12) + ".safetensors")), "a fine-tune is added once, under Studio's name");
+
+  Kit kit;
+  Takes takes;
+  PadRequest plain, tuned;
+  drumform_starter(&plain.settings, pad);
+  plain.prompt = plain.settings.prompt;
+  tuned = plain;
+  tuned.adapter = tune.adapter;
+  kit.setRate(48000);
+  kit.select(pad, true);
+  kit.set(pad, plain);
+  kit.configure(model, "");
+  kit.activate();
+  wait(kit);
+  const auto base = kit.hit(pad);
+  kit.set(pad, tuned);
+  wait(kit);
+  const auto hit = kit.hit(pad);
+  const auto same = [](const HitPtr& a, const HitPtr& b) { return a && b && a->frames == b->frames && std::equal(a->audio, a->audio + a->frames * a->channels, b->audio); };
+  expect(kit.error(pad).empty() && hit != base && !same(hit, base), "a fine-tune changes the sound");
+  kit.set(pad, plain);
+  wait(kit);
+  expect(same(kit.hit(pad), base), "and without it the sound is back");
+  kit.set(pad, tuned);
+  wait(kit);
+  expect(same(kit.hit(pad), hit), "with it again, the same hit");
+
+  PadPreset preset;
+  preset.request = tuned;
+  preset.fineTune = id, preset.fineTuneName = tune.name;
+  const auto read = readPreset(saveHit(hits, preset, *hit));
+  expect(read.fineTune == id && read.fineTuneName == tune.name, "a saved hit names its fine-tune");
+
+  auto edited = tuned;
+  edited.settings.tone[0] = 3;
+  edited.reload = true;
+  kit.set(pad, edited);
+  wait(kit);
+  std::set<uint32_t> heard;
+  bool all = true;
+  for (int i = 0; i < 6; i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    kit.collect(takes);
+    const auto take = kit.strike(takes, pad);
+    heard.insert(take->request.settings.seed);
+    all = all && std::strstr(take->hit->preset, id.c_str());
+  }
+  expect(all && heard.size() == 6, "a reloading pad keeps its fine-tune");
+
+  auto lost = plain;
+  lost.missing = "it is not here";
+  kit.set(pad, lost);
+  wait(kit);
+  expect(kit.error(pad) == lost.missing, "a missing fine-tune is reported");
+  kit.set(pad, tuned);
+  wait(kit);
+  expect(kit.error(pad).empty() && same(kit.hit(pad), hit), "and the pad plays once it is there");
+  auto wrong = tuned;
+  wrong.settings.instrument = (pad + 1) % PADS;
+  kit.select(wrong.settings.instrument, true);
+  kit.set(wrong.settings.instrument, wrong);
+  wait(kit);
+  expect(!kit.error(wrong.settings.instrument).empty(), "another drum cannot use it");
+  fs::remove_all(folder);
+  std::printf(failures ? "%d failed\n" : "all passed\n", failures);
+  return failures != 0;
+}
+
 static int show(const std::string& path) {
   const auto print = [](const PadPreset& p) {
     const auto& r = p.request.settings;
@@ -468,6 +552,7 @@ int main(int argc, char** argv) {
   if (argc > 2 && std::string(argv[2]) == "automate") return automate(argv[1], argc > 3 ? argv[3] : "");
   if (argc > 2 && std::string(argv[2]) == "finish") return refinish(argv[1]);
   if (argc > 2 && std::string(argv[2]) == "times") return times(argv[1]);
+  if (argc > 3 && std::string(argv[2]) == "tune") return fineTune(argv[1], argv[3]);
   std::array<PadRequest, PADS> requests;
   const auto fill = [&](Kit& kit) {
     for (int i = 0; i < PADS; i++) {

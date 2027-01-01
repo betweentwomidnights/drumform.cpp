@@ -11,7 +11,7 @@ struct PadPreset {
   PadRequest request;
   double level = 0; // dB
   bool ours = false;
-  std::string model;
+  std::string fineTune, fineTuneName; // the id of the one it needs, or empty. Ours also have its name.
 };
 PadPreset readPreset(const std::string& path);
 
@@ -24,6 +24,15 @@ std::vector<std::string> kitNames(const std::string& folder);
 std::string saveKit(const std::string& folder, const std::string& name, const std::array<PadPreset, PADS>& presets, const std::array<HitPtr, PADS>& hits);
 // The first preset for each drum in a folder. Other files are skipped.
 std::vector<PadPreset> readKit(const std::string& folder);
+
+// Fine-tunes, in the folder that Drumform Studio keeps them in, so that both see the same ones.
+struct FineTune {
+  AdapterPtr adapter;
+  std::string name;
+};
+std::vector<FineTune> fineTunes(const std::string& folder); // other files are skipped
+// Copies a .safetensors file into the folder, named as Studio does.
+FineTune addFineTune(const std::string& folder, const std::string& path);
 
 // The dice's prompts for each drum: a text file with a [kick] heading and so on, one prompt per line.
 using DiceList = std::array<std::vector<std::string>, PADS>;

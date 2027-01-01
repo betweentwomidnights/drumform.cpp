@@ -40,10 +40,12 @@ private:
   struct Sound {
     std::string prompt;
     uint32_t seed = 0;
-    // These come from presets and from takes of a reloading pad. They have no control in the window.
+    // The rest comes from presets and from takes of a reloading pad. Only the fine-tune has a control in the window.
     bool frozen = false;
     std::array<float, DRUMFORM_CONTROLS> base{};
     int64_t styleSeed = -1;
+    std::string fineTune, fineTuneName; // its id, or empty
+    AdapterPtr adapter; // null while the fine-tune is not on this computer
     bool dips = true, pinned = false;
     std::array<double, 3> pinTimes{};
     std::array<double, 4> pinLevels{};
@@ -72,6 +74,11 @@ private:
   void chooseFile();
   void saveKitAs(const std::string& name);
   PadPreset preset(int pad) const;
+
+  void useFineTune(int pad, const FineTune& tune); // or none, without an adapter
+  void findFineTunes();                            // that were missing
+  void fineTuneMenu(iplug::igraphics::IPopupMenu& menu);
+  void chooseFineTune(int item);
 
   DiceList dice(); // the chosen list, as it is on disk now
   void chooseDice(const std::string& name);
@@ -104,6 +111,7 @@ private:
   std::string notice_;
   bool problem_ = false; // the notice is about something that failed
   std::string diceName_; // empty for the built-in list
+  std::vector<FineTune> listed_; // in the open menu
   Kit kit_;
 
   // Notes from the window, as a bit per pad. Hosts send theirs through ProcessMidiMsg.

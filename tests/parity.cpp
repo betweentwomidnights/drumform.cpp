@@ -1,5 +1,6 @@
 // parity.cpp: compare every stage with what the Python engine computed (tools/reference.py).
 //   drumform-parity models/drumform-v1-f32.gguf refdata/reference.gguf [device] [cases, such as 0,4,7] [threads]
+#include "adapter.h"
 #include "detail.h"
 #include "engine.h"
 #include "rng.h"
@@ -69,7 +70,7 @@ static Vec flat(const Audio& a) {
 }
 static VecF f32(const Vec& v) { return VecF(v.begin(), v.end()); }
 
-static std::vector<drumform_request> cases() { // the same list as reference.py
+static std::vector<drumform_request> cases(const drumform_adapter* tuned) { // the same list as reference.py
     std::vector<drumform_request> out;
     const auto add = [&](int instrument, uint32_t seed, const char* prompt) -> drumform_request& {
         drumform_request r;
@@ -93,6 +94,8 @@ static std::vector<drumform_request> cases() { // the same list as reference.py
     { auto& r = add(CYMBAL, 53, "long shimmering"); r.detail = DRUMFORM_DETAIL_PLAIN; r.tail = DRUMFORM_TAIL_MOTION; r.dips = 0; }
     add(PERC, 61, "djembe").amount = 0.7;
     add(PERC, 62, "caf\xC3\xA9 \xE9\x8B\xAD\xE3\x81\x84 b\xC3\xAAll, Madlib").suggest = 1;
+    add(SNARE, 71, "").adapter = tuned;
+    { auto& r = add(SNARE, 72, "dusty, lofi"); r.adapter = tuned; r.tone[3] = -4; }
     return out;
 }
 
@@ -125,7 +128,10 @@ int main(int argc, char** argv) {
         std::printf("%s\n", e.nets.backend().c_str());
         gpu = e.nets.backend().rfind("CPU", 0) != 0;
         units(e.nets);
-        const auto list = cases();
+        // reference.py writes this fine-tune next to the reference.
+        const std::string path = argv[2];
+        const drumform_adapter tuned = read_adapter(path.substr(0, path.find_last_of("/\\") + 1) + "snare.safetensors");
+        const auto list = cases(&tuned);
         for (size_t i = 0; i < list.size(); i++) {
             if (!only.empty() && only.find("," + std::to_string(i) + ",") == std::string::npos) continue;
             const auto& r = list[i];
@@ -155,7 +161,8 @@ int main(int argc, char** argv) {
             const Hit hit = e.render(r);
             const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             check(t + "z", hit.plan.z, -100);
-            check(t + "offset", hit.plan.offset, -100);
+            VecF offset = hit.plan.offset;
+            check(t + "offset", offset, -100);
             check(t + "shift", hit.plan.shift, -100);
             Vec c;
             for (const auto& v : hit.plan.color) c.insert(c.end(), v.begin(), v.end());
@@ -168,6 +175,10 @@ int main(int argc, char** argv) {
                 for (int j = 0; j < 64; j++) s[j] = (float)clamp(s[j] + hit.plan.shift[j], -3, 3);
                 check(t + "style", s, -90);
                 check(t + "fields", e.draw(k, r.seed, hit.plan.z, s, hit.plan.offset, hit.plan.shift), -70);
+            } else if (r.adapter) {
+                // As Engine::render does it, so "final" below covers the clipping and the shift together.
+                for (int j = 0; j < 704; j++) offset[j] += tuned.delta[j];
+                check(t + "fields", e.draw(k, r.seed, hit.plan.z, f32(ref.at(t + "timbre")), offset, hit.plan.shift), -70);
             } else {
                 check(t + "fields", e.draw(k, r.seed, hit.plan.z, {}, hit.plan.offset, hit.plan.shift), -70);
             }
