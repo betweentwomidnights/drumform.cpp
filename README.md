@@ -8,7 +8,7 @@ The model, its training and its sound are all Sebastien's work. Try his [Studio 
 
 ## Install
 
-[Releases](https://github.com/betweentwomidnights/drumform.cpp/releases) have the plug-in with its standalone app, and the command line tool, for Windows and for macOS 13.3 or later on Apple silicon.
+[The latest release](https://github.com/betweentwomidnights/drumform.cpp/releases/latest) has the plug-in with its standalone app, and the command line tool, for Windows and for macOS 13.3 or later on Apple silicon.
 
 1. Copy `Drumform.vst3` to `C:\Program Files\Common Files\VST3` on Windows or `~/Library/Audio/Plug-Ins/VST3` on macOS. The app runs from any folder.
 2. Open Drumform and click **download model**. That is once per computer, and 318 MB.
@@ -82,7 +82,7 @@ When there is no model, **download model** gets `drumform-v1-f16.gguf` from Hugg
 - **Pads** follow the General MIDI drum map: kick 36, snare 38, clap 39, hat 42, cymbal 49, perc 45. Velocity sets how loud a hit is, not its tone.
 - **The dice** rolls a prompt idea for the selected drum and keeps the seed. **New take** keeps the prompt and rolls the seed, and `<` goes back.
 - **The `...` button** edits the dice's prompts. Lists are text files in `Dice` in the settings folder, with a `[kick]` heading and so on, so you can also write or share them outside the plug-in.
-- **Reload every hit** plays another take of the prompt on every strike. Takes are rendered ahead and swapped in at the strike, so there is no wait. When you play faster than the GPU renders, it repeats the take you heard longest ago. Lower **variation** to stay closer to the sound you started from, and switch reload off to keep the last take you heard. Sliders can move while it reloads, so you can automate them. Timing, tone and transpose follow within a fraction of a second. The others shape new takes, so they trail by a second or two. A bounce waits for the network, so every hit in it is a new take and not one you heard before.
+- **Reload every hit** plays another take of the prompt on every strike. Takes are rendered ahead and swapped in at the strike, so there is no wait. When you play faster than the GPU renders, it repeats the take you heard longest ago. Lower **variation** to stay closer to the sound you started from, and switch reload off to keep the last take you heard. Sliders can move while it reloads, so you can automate them. Timing, tone and transpose follow within a fraction of a second. The others shape new takes, so they trail by a second or two on a fast GPU, and by 4 to 5 seconds on an M4. A bounce waits for the network, so every hit in it is a new take and not one you heard before.
 - **Follow hits** shows each drum as it is hit, with its waveform, prompt and sliders. Of drums hit together it shows the kick or snare before the hat. It holds still while the mouse is below the pads, so nothing moves under your hand. Leave it off to watch one drum change as it reloads.
 - **One drum** makes every note play the selected drum and renders only that one. Use it to put a Drumform on each pad of an Ableton Drum Rack, with its own effects and macros.
 - **Controls** on auto follow the prompt and seed. Drag one to hold it there, and double-click to let it go. Attack, body and decay show milliseconds and always come in that order, so dragging one past another pushes it along. When automation crosses them, the earlier one pushes the later ones.
