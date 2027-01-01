@@ -479,9 +479,9 @@ void Drumform::setSound(std::string prompt, uint32_t seed) {
   showPad();
 }
 
-static std::mt19937& random() {
-  static std::mt19937 generator(std::random_device{}());
-  return generator;
+static std::mt19937& generator() {
+  static std::mt19937 engine(std::random_device{}());
+  return engine;
 }
 
 // Every prompt for this pad comes up once before any repeats. The seed stays, so the prompt is the only change.
@@ -492,7 +492,7 @@ void Drumform::rollPrompt() {
   for (int round = 0; round < 2; round++) {
     if (pad.deck.empty()) {
       pad.deck = list;
-      std::shuffle(pad.deck.begin(), pad.deck.end(), random());
+      std::shuffle(pad.deck.begin(), pad.deck.end(), generator());
     }
     while (!pad.deck.empty()) {
       const std::string prompt = pad.deck.back();
@@ -506,7 +506,7 @@ void Drumform::rollPrompt() {
   problem_ = false;
 }
 void Drumform::rollSeed() {
-  setSound(pads_[selected_].sound.prompt, std::uniform_int_distribution<uint32_t>(0, 9999999)(random()));
+  setSound(pads_[selected_].sound.prompt, std::uniform_int_distribution<uint32_t>(0, 9999999)(generator()));
 }
 void Drumform::previousSound() {
   auto& pad = pads_[selected_];
