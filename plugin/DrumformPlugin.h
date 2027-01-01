@@ -63,6 +63,7 @@ private:
   mutable std::mutex padsMutex_; // prompts and seeds: an offline render reads them on the audio thread
   std::array<HitPtr, PADS> shown_;
   int selected_ = 0;
+  std::unique_lock<std::recursive_timed_mutex> opening_;
   int audition_ = -1; // a pad to play when its render is done
   std::filesystem::path model_;
   std::string notice_;

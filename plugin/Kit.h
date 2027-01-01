@@ -30,6 +30,11 @@ struct PadSample {
 using SamplePtr = std::shared_ptr<const PadSample>;
 using HitPtr = std::shared_ptr<const drumform_hit>;
 
+// Held while the window starts OpenGL and while the engine finds the GPUs, so that they take turns.
+// Intel's OpenGL and Vulkan drivers share IntelControlLib.dll, which crashes when one of them closes
+// it as the other opens it. The wait has a limit: a stuck driver should not hang the host.
+std::unique_lock<std::recursive_timed_mutex> graphicsTurn();
+
 class Kit {
 public:
   enum class State { idle, loading, ready, failed };

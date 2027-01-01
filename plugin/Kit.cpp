@@ -1,6 +1,8 @@
 #include "Kit.h"
 #include "signal.h"
 
+#include "ggml-backend.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -24,6 +26,11 @@ bool PadRequest::operator==(const PadRequest& o) const {
          std::equal(a.tone, a.tone + 4, b.tone);
 }
 
+std::unique_lock<std::recursive_timed_mutex> graphicsTurn() {
+  static std::recursive_timed_mutex mutex;
+  return std::unique_lock<std::recursive_timed_mutex>(mutex, std::chrono::seconds(5));
+}
+
 struct Kit::Engine {
   drumform_engine* engine = nullptr;
   std::mutex mutex; // the engine takes one caller at a time
@@ -37,10 +44,14 @@ std::shared_ptr<Kit::Engine> Kit::open(const std::string& model, const std::stri
   auto& entry = engines[device + "|" + model];
   if (auto engine = entry.lock()) return engine;
 #if defined(_WIN32) && defined(DRUMFORM_PLUGIN_VULKAN)
-  // Loaded on first use, so the plug-in itself opens on a computer without Vulkan.
-  if (!LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
-    error = "Drumform needs Vulkan. Update this computer's graphics driver.";
-    return nullptr;
+  {
+    const auto turn = graphicsTurn();
+    // Loaded on first use, so the plug-in itself opens on a computer without Vulkan.
+    if (!LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+      error = "Drumform needs Vulkan. Update this computer's graphics driver.";
+      return nullptr;
+    }
+    ggml_backend_dev_count(); // starts Vulkan, once per process
   }
 #endif
   char text[512] = "";

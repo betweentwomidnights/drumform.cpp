@@ -270,7 +270,10 @@ Drumform::Drumform(const InstanceInfo& info) : Plugin(info, MakeConfig(kParams, 
     GetParam(param(pad, kLevel))->InitDouble(named("level").c_str(), 0, -40, 6, .5, "dB");
   }
   findModel();
-  mMakeGraphicsFunc = [this] { return MakeGraphics(*this, PLUG_WIDTH, PLUG_HEIGHT, PLUG_FPS, 1.f); };
+  mMakeGraphicsFunc = [this] { // the window starts OpenGL between here and OnUIOpen
+    opening_ = graphicsTurn();
+    return MakeGraphics(*this, PLUG_WIDTH, PLUG_HEIGHT, PLUG_FPS, 1.f);
+  };
   mLayoutFunc = [this](IGraphics* g) { layout(*g); };
 }
 
@@ -613,6 +616,7 @@ void Drumform::updateWindow(IGraphics& g) {
 }
 
 void Drumform::OnUIOpen() {
+  opening_ = {};
   Plugin::OnUIOpen();
   publish();
   configureKit();
