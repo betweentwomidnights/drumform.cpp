@@ -47,7 +47,7 @@ if(WIN32)
 endif()
 
 iplug_add_plugin(Drumform
-  SOURCES DrumformPlugin.cpp DrumformPlugin.h Controls.h config.h resources/resource.h
+  SOURCES DrumformPlugin.cpp DrumformPlugin.h Controls.h Ideas.h config.h resources/resource.h
   RESOURCES "${IPLUG2_DIR}/Examples/IPlugEffect/resources/fonts/Roboto-Regular.ttf"
   LINK drumform_kit
   DEFINES DRUMFORM_DEV_MODELS="${_models}"

@@ -60,6 +60,7 @@ cd plugin/vendor/iPlug2/Dependencies/IPlug && ./download-vst3-sdk.sh
 Copy `Drumform.vst3` to `C:\Program Files\Common Files\VST3`. ggml and its Vulkan backend are linked in, so there is nothing else to install. The plug-in looks for the model in `%LOCALAPPDATA%\Drumform\models`, or choose the file in the window.
 
 - **Pads** follow the General MIDI drum map: kick 36, snare 38, clap 39, hat 42, cymbal 49, perc 45.
+- **The dice** rolls a prompt idea for the selected drum and keeps the seed. **New take** keeps the prompt and rolls the seed, and `<` goes back.
 - **Controls** on auto follow the prompt and seed. Drag one to hold it there, and double-click to let it go.
 - **Drag the waveform** into a track or folder to take the WAV. Files are kept in `Music\Drumform`.
 - Projects store the settings, not the audio, and render the kit again when they open.

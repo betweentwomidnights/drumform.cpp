@@ -1,10 +1,13 @@
 // KitTest.cpp: the plug-in's worker without a host.
 //   drumform-kit-test <model.gguf> [cpu]
+//   drumform-kit-test <model.gguf> ideas    renders every prompt the dice can roll
+#include "Ideas.h"
 #include "Kit.h"
 
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <set>
 
 static int failures = 0;
 static void expect(bool ok, const char* what) {
@@ -19,8 +22,33 @@ static double wait(const Kit& kit) {
   return elapsed();
 }
 
+static int renderIdeas(const char* model) {
+  char error[512] = "";
+  auto* engine = drumform_open(model, "", 0, error, sizeof(error));
+  if (!engine) return std::printf("FAIL %s\n", error), 2;
+  for (int pad = 0; pad < PADS; pad++) {
+    std::set<std::string> seen;
+    for (const char* prompt : ideas(pad)) {
+      drumform_request r;
+      drumform_defaults(&r, pad);
+      r.prompt = prompt;
+      auto* hit = drumform_render(engine, &r, nullptr, nullptr, error, sizeof(error));
+      const std::string notes = hit ? hit->notes : error;
+      const bool ok = hit && seen.insert(prompt).second && notes.find("No support") == std::string::npos && notes.find("No text") == std::string::npos;
+      failures += !ok;
+      // Words in brackets go to the sentence encoder instead of the vocabulary.
+      std::printf("%s %-7s %-44s [%s] %s\n", ok ? "ok  " : "FAIL", drumform_instrument_name(pad), prompt, hit ? hit->unmatched : "", ok ? "" : notes.c_str());
+      drumform_hit_free(hit);
+    }
+  }
+  drumform_close(engine);
+  std::printf(failures ? "%d failed\n" : "all passed\n", failures);
+  return failures != 0;
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) return std::printf("drumform-kit-test <model.gguf> [cpu]\n"), 2;
+  if (argc > 2 && std::string(argv[2]) == "ideas") return renderIdeas(argv[1]);
   std::array<PadRequest, PADS> requests;
   const auto fill = [&](Kit& kit) {
     for (int i = 0; i < PADS; i++) {

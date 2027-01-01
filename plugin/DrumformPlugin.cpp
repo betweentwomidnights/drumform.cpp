@@ -2,6 +2,7 @@
 #include "IPlug_include_in_plug_src.h"
 #include "IControls.h"
 #include "Controls.h"
+#include "Ideas.h"
 #include "Platform.h"
 
 #include <chrono>
@@ -306,28 +307,53 @@ void Drumform::publish() {
   for (int pad = 0; pad < PADS; pad++) kit_.set(pad, request(pad));
 }
 
-void Drumform::setSeed(uint32_t seed) {
+void Drumform::setSound(std::string prompt, uint32_t seed) {
   auto& pad = pads_[selected_];
-  if (seed == pad.seed) return;
-  pad.history.push_back(pad.seed);
+  audition_ = selected_;
+  notice_.clear();
+  if (prompt == pad.prompt && seed == pad.seed) return;
+  pad.history.emplace_back(pad.prompt, pad.seed);
   {
     std::lock_guard<std::mutex> lock(padsMutex_);
+    pad.prompt = std::move(prompt);
     pad.seed = seed;
   }
   showPad();
 }
-void Drumform::rollSeed() {
-  static std::mt19937 random(std::random_device{}());
-  setSeed(std::uniform_int_distribution<uint32_t>(0, 9999999)(random));
+
+static std::mt19937& random() {
+  static std::mt19937 generator(std::random_device{}());
+  return generator;
 }
-void Drumform::previousSeed() {
+
+// Every idea for this pad comes up once before any repeats. The seed stays, so the prompt is the only change.
+void Drumform::rollPrompt() {
+  auto& pad = pads_[selected_];
+  const auto& list = ideas(selected_);
+  for (;;) {
+    if (pad.deck.empty()) {
+      for (int i = 0; i < static_cast<int>(list.size()); i++) pad.deck.push_back(i);
+      std::shuffle(pad.deck.begin(), pad.deck.end(), random());
+    }
+    const std::string prompt = list[pad.deck.back()];
+    pad.deck.pop_back();
+    if (prompt == pad.prompt) continue;
+    setSound(prompt, pad.seed);
+    return;
+  }
+}
+void Drumform::rollSeed() {
+  setSound(pads_[selected_].prompt, std::uniform_int_distribution<uint32_t>(0, 9999999)(random()));
+}
+void Drumform::previousSound() {
   auto& pad = pads_[selected_];
   if (pad.history.empty()) return;
   {
     std::lock_guard<std::mutex> lock(padsMutex_);
-    pad.seed = pad.history.back();
+    std::tie(pad.prompt, pad.seed) = pad.history.back();
   }
   pad.history.pop_back();
+  audition_ = selected_;
   showPad();
 }
 void Drumform::resetControls() {
@@ -436,21 +462,21 @@ void Drumform::layout(IGraphics& graphics) {
     g->AttachControl(at(column(76, 96, PADS, pad), new PadControl(pad, [this](int p) { selectPad(p); clicked_ |= 1u << p; })), kPadTags + pad);
 
   // The selected pad.
-  g->AttachControl(at(IRECT(left, 184, right - 222, 216), new TextField("", "describe the sound, or leave it to the seed", 240, [this](const char* text) {
-    {
-      std::lock_guard<std::mutex> lock(padsMutex_);
-      pads_[selected_].prompt = text;
-    }
-    notice_.clear();
-  })), kPrompt)->SetTooltip("Materials, rooms, genres, machines, moods. Press enter to hear it.");
-  g->AttachControl(at(IRECT(right - 210, 184, right - 178, 216), new Button([this](IControl*) { previousSeed(); }, "<")), kPrevious)->SetTooltip("Back to the previous seed");
-  g->AttachControl(at(IRECT(right - 170, 184, right - 44, 216), new TextField("", "seed", 10, [this](const char* text) {
+  g->AttachControl(at(IRECT(left, 184, right - 264, 216), new TextField("", "describe the sound, or leave it to the seed", 240,
+                                                                        [this](const char* text) { setSound(text, pads_[selected_].seed); })), kPrompt)
+      ->SetTooltip("Materials, rooms, genres, machines, moods. Press enter to hear it.");
+  g->AttachControl(at(IRECT(right - 256, 184, right - 224, 216), new Button([this](IControl*) { rollPrompt(); }, "", Button::Icon::dice)), kDice)
+      ->SetTooltip("A prompt idea for this drum. The seed stays the same.");
+  g->AttachControl(at(IRECT(right - 212, 184, right - 180, 216), new Button([this](IControl*) { previousSound(); }, "<")), kPrevious)
+      ->SetTooltip("Back to the previous prompt and seed");
+  g->AttachControl(at(IRECT(right - 172, 184, right - 88, 216), new TextField("", "seed", 10, [this](const char* text) {
     char* end = nullptr;
     const unsigned long long seed = std::strtoull(text, &end, 10);
-    if (*text >= '0' && *text <= '9' && !*end && seed <= 2147483647ull) setSeed(static_cast<uint32_t>(seed));
+    if (*text >= '0' && *text <= '9' && !*end && seed <= 2147483647ull) setSound(pads_[selected_].prompt, static_cast<uint32_t>(seed));
     else showPad();
   })), kSeed)->SetTooltip("The same seed, prompt and controls give the same hit");
-  g->AttachControl(at(IRECT(right - 36, 184, right, 216), new Button([this](IControl*) { rollSeed(); }, "", Button::Icon::dice)), kDice)->SetTooltip("A new take on this sound");
+  g->AttachControl(at(IRECT(right - 80, 184, right, 216), new Button([this](IControl*) { rollSeed(); }, "new take", Button::Icon::none, 11.f)))
+      ->SetTooltip("Another hit from the same prompt, with a new seed");
 
   const float side = right - 178;
   g->AttachControl(at(IRECT(left, 226, side - 12, 322), new WaveControl([this] { clicked_ |= 1u << selected_; }, [this] { return savedFile(selected_); })), kWave);
@@ -551,6 +577,11 @@ void Drumform::updateWindow(IGraphics& g) {
   const auto& hit = shown_[selected_];
   if (!hit) static_cast<WaveControl*>(g.GetControlWithTag(kWave))->setHit(nullptr);
   g.GetControlWithTag(kSave)->SetDisabled(!hit);
+
+  if (audition_ >= 0 && !kit_.busy(audition_)) {
+    if (kit_.error(audition_).empty() && kit_.hit(audition_)) clicked_ |= 1u << audition_;
+    audition_ = -1;
+  }
 
   const auto state = kit_.state();
   const auto problem = kit_.error(selected_);

@@ -37,9 +37,10 @@ private:
   PadRequest request(int pad) const;
   void publish();
   void selectPad(int pad);
-  void setSeed(uint32_t seed);
+  void setSound(std::string prompt, uint32_t seed); // for the selected pad, and plays it once rendered
+  void rollPrompt();
   void rollSeed();
-  void previousSeed();
+  void previousSound();
   void resetControls();
 
   void findModel();
@@ -53,7 +54,8 @@ private:
   struct Pad {
     std::string prompt;
     uint32_t seed = 0;
-    std::vector<uint32_t> history;
+    std::vector<std::pair<std::string, uint32_t>> history; // for the back button
+    std::vector<int> deck; // ideas the dice has left
     HitPtr saved;
     std::string savedPath;
   };
@@ -61,6 +63,7 @@ private:
   mutable std::mutex padsMutex_; // prompts and seeds: an offline render reads them on the audio thread
   std::array<HitPtr, PADS> shown_;
   int selected_ = 0;
+  int audition_ = -1; // a pad to play when its render is done
   std::filesystem::path model_;
   std::string notice_;
   Kit kit_;
