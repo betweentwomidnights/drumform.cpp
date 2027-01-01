@@ -1223,11 +1223,16 @@ void Drumform::updateWindow(IGraphics& g) {
   download->SetActive(!downloading);
   static_cast<ProgressLine*>(show(kProgress, downloading))->setProgress(download_.progress());
 
+#if defined(__APPLE__)
+  constexpr const char* devices = "audio and midi devices are in Drumform > Settings.";
+#else
+  constexpr const char* devices = "audio and midi devices are in File > Preferences.";
+#endif
   std::string notes;
   if (hit && *hit->limited) notes = std::string("reached a limit: ") + hit->limited;
   else if (hit && *hit->notes) notes = hit->notes;
   else notes = hostedPlugin ? GetParam(kOneDrum)->Bool() ? "every note plays the selected drum."
-                             : "play the pads from a midi track. on a drum rack pad, switch on one drum." : "audio and midi devices are in File > Preferences.";
+                             : "play the pads from a midi track. on a drum rack pad, switch on one drum." : devices;
   {
     const auto& sound = pads_[selected_].sound;
     std::string extra;
