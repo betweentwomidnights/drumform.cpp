@@ -67,7 +67,8 @@ for file in Drumform.icns Drumform-macOS-MainMenu.nib; do
 done
 
 check_program "$ROOT/drumform-cli/drumform-cli"
-"$ROOT/drumform-cli/drumform-cli" 2>&1 | grep -q "^drumform-cli <instrument>" || bad "it does not start"
+usage="$("$ROOT/drumform-cli/drumform-cli" 2>&1)" # it prints its help and exits with 2
+[[ "$usage" == "drumform-cli <instrument>"* ]] || bad "it does not start: $usage"
 
 for folder in "$ROOT/Drumform" "$ROOT/drumform-cli"; do
   for file in LICENSE THIRD_PARTY.md README.txt licenses/ggml.txt licenses/NumPy.txt licenses/pocketfft.txt; do
