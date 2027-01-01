@@ -22,6 +22,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <stdlib.h> // setenv
 
 static int failures = 0;
 static void expect(bool ok, const char* what) {

@@ -14,8 +14,8 @@
 #include <windows.h>
 #else
 #include <cerrno>
-#include <csignal>
 #include <fcntl.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/file.h>
 #include <sys/wait.h>

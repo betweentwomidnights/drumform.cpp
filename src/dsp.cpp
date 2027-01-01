@@ -1,4 +1,4 @@
-#include "signal.h"
+#include "dsp.h"
 
 #define POCKETFFT_CACHE_SIZE 48
 #include "pocketfft_hdronly.h"
