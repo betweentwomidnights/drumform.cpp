@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <map>
 
 #if defined(_WIN32) && defined(DRUMFORM_PLUGIN_VULKAN)
@@ -17,7 +18,7 @@
 bool PadRequest::sameDrum(const PadRequest& o) const {
   const auto &a = settings, &b = o.settings;
   if (a.pinned && !(std::equal(a.pin_times, a.pin_times + 3, b.pin_times) && std::equal(a.pin_levels, a.pin_levels + 4, b.pin_levels))) return false;
-  return prompt == o.prompt && a.instrument == b.instrument && a.style_seed == b.style_seed && a.keep_envelope == b.keep_envelope &&
+  return prompt == o.prompt && a.instrument == b.instrument && a.style_seed == b.style_seed &&
          a.dips == b.dips && a.pinned == b.pinned;
 }
 bool PadRequest::sameSource(const PadRequest& o) const {
@@ -31,7 +32,7 @@ static bool sameSliders(const drumform_request& a, const drumform_request& b) {
 bool PadRequest::sameSettings(const PadRequest& o) const { return variation == o.variation && sameSliders(settings, o.settings); }
 bool PadRequest::sameFinish(const PadRequest& o) const {
   const auto &a = settings, &b = o.settings;
-  return a.semitones == b.semitones && std::equal(a.timing, a.timing + 3, b.timing) && std::equal(a.tone, a.tone + 4, b.tone);
+  return a.semitones == b.semitones && a.keep_envelope == b.keep_envelope && std::equal(a.timing, a.timing + 3, b.timing) && std::equal(a.tone, a.tone + 4, b.tone);
 }
 bool PadRequest::sameSound(const PadRequest& o) const { return sameDrum(o) && sameSource(o) && sameSliders(settings, o.settings) && sameFinish(o); }
 
@@ -197,6 +198,11 @@ bool Kit::times(int pad, drumform::Times& times) const {
   std::lock_guard<std::mutex> lock(mutex_);
   times = times_[pad];
   return times.scale[0] > 0;
+}
+
+double Kit::hz(int pad, double pitch) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return pitch_[pad][1] ? std::exp2(pitch_[pad][0] + pitch * pitch_[pad][1]) : 0;
 }
 
 int Kit::next() const {
@@ -388,8 +394,10 @@ void Kit::run() {
       lock.lock();
       if (configured_ != configured) continue;
       message_ = engine ? drumform_backend(engine->engine) : error;
-      for (int pad = 0; engine && pad < PADS; pad++)
+      for (int pad = 0; engine && pad < PADS; pad++) {
         for (int i = 0; i < 3; i++) drumform_control_scale(engine->engine, pad, DRUMFORM_ATTACK + i, &times_[pad].center[i], &times_[pad].scale[i]);
+        drumform_control_scale(engine->engine, pad, DRUMFORM_PITCH, &pitch_[pad][0], &pitch_[pad][1]);
+      }
       state_ = engine ? State::ready : State::failed;
       continue;
     }
@@ -461,6 +469,7 @@ void Kit::polish() {
     PadRequest request = from->request; // the rest stays as it was rendered
     const auto& wanted = slots_[pad].wanted.settings;
     request.settings.semitones = wanted.semitones;
+    request.settings.keep_envelope = wanted.keep_envelope;
     std::copy_n(wanted.timing, 3, request.settings.timing);
     std::copy_n(wanted.tone, 4, request.settings.tone);
     lock.unlock();

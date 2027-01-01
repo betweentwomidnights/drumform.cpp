@@ -66,6 +66,9 @@ Copy `Drumform.vst3` to `C:\Program Files\Common Files\VST3`. ggml and its Vulka
 - **Follow hits** shows each drum as it is hit, with its waveform, prompt and sliders. Of drums hit together it shows the kick or snare before the hat. It holds still while the mouse is below the pads, so nothing moves under your hand. Leave it off to watch one drum change as it reloads.
 - **One drum** makes every note play the selected drum and renders only that one. Use it to put a Drumform on each pad of an Ableton Drum Rack, with its own effects and macros.
 - **Controls** on auto follow the prompt and seed. Drag one to hold it there, and double-click to let it go. Attack, body and decay show milliseconds and always come in that order, so dragging one past another pushes it along. When automation crosses them, the earlier one pushes the later ones.
+- **Hold all** holds every control where the hit on show has it, so you can change the prompt or reload takes and keep its shape.
+- **Tune to** aims the kick at a pitch in Hz, with the nearest note beside it. It waits while transpose or the pitch control is set.
+- **Keep timing** holds the envelope while you transpose, instead of stretching it.
 - **Drag the waveform** into a track or folder to take the WAV. Files are kept in `Music\Drumform`.
 - **Open** or drop a WAV or preset from Drumform Studio to load it on its drum's pad. Studio opens the files saved here too. Sounds made with a fine-tuned kit do not load yet.
 - **Kits** save all six pads as a folder of WAVs in `Music\Drumform\Kits`. Any folder of Drumform files loads as a kit.

@@ -6,6 +6,7 @@
 #include "Platform.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -23,7 +24,7 @@ constexpr bool hostedPlugin = false;
 #endif
 constexpr int stateVersion = 2;
 enum Tags { kStatus = 1, kModelButton, kPrompt, kPrevious, kSeed, kWave, kSave, kNotes, kAbout, kDicePanel, kKitPanel,
-            kPadTags, kPadReload = kPadTags + PADS, kPadControls = kPadReload + PADS };
+            kPadTags, kPadReload = kPadTags + PADS, kTuneTo = kPadReload + PADS, kPadControls };
 
 constexpr const char* padNotes[PADS] = {"C1", "D1", "D#1", "F#1", "C#2", "A1"}; // with middle C as C3
 constexpr int knobs[11] = {DRUMFORM_ATTACK, DRUMFORM_BODY, DRUMFORM_DECAY, DRUMFORM_BASS, DRUMFORM_LOW_MID, DRUMFORM_UPPER_MID,
@@ -32,6 +33,7 @@ const std::initializer_list<const char*> detailNames[PADS] = {
   {"Micro", "Plain", "Needle"}, {"Needle", "Plain", "Micro"}, {"Needle", "Plain", "Micro"},
   {"Bridge", "Filament", "Lens", "Plain"}, {"Filament", "Bridge", "Lens", "Plain"}, {"Needle", "Plain"}};
 constexpr double automatic = -3.1; // below the controls' range of -3 to 3
+constexpr double noTarget = 31;    // below the pitch target's range of 32 to 146 Hz
 
 int detailOf(const char* name) {
   static constexpr const char* order[] = {"Plain", "Micro", "Needle", "Bridge", "Filament", "Lens"};
@@ -333,6 +335,17 @@ Drumform::Drumform(const InstanceInfo& info) : Plugin(info, MakeConfig(kParams, 
   }
   GetParam(kOneDrum)->InitBool("One drum", false);
   GetParam(kFollow)->InitBool("Follow hits", false, "", IParam::kFlagCannotAutomate);
+  for (int pad = 0; pad < PADS; pad++) {
+    std::string name = drumform_instrument_name(pad);
+    name[0] = static_cast<char>(std::toupper(name[0]));
+    GetParam(kKeepTiming + pad)->InitBool((name + " keep timing").c_str(), false);
+  }
+  GetParam(kPitchTarget)->InitDouble("Kick pitch target", noTarget, noTarget, 146, 1, "", 0, "", IParam::ShapeLinear(), IParam::kUnitCustom,
+                                     [](double value, WDL_String& text) {
+    static constexpr const char* notes[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    if (value < noTarget + .5) text.Set("auto");
+    else text.SetFormatted(16, "%.0f Hz %s", value, notes[std::lround(69 + 12 * std::log2(value / 440)) % 12]);
+  });
   findModel();
   try {
     diceName_ = firstLine(dicePointer());
@@ -359,8 +372,6 @@ PadRequest Drumform::request(int pad) const {
     q.prompt = sound.prompt;
     r.seed = sound.seed;
     r.style_seed = sound.styleSeed;
-    r.hz = sound.hz;
-    r.keep_envelope = sound.keepEnvelope;
     r.dips = sound.dips;
     r.frozen = sound.frozen;
     std::copy(sound.base.begin(), sound.base.end(), r.base);
@@ -374,6 +385,7 @@ PadRequest Drumform::request(int pad) const {
   r.suggest = value(kSuggest) / 100;
   r.width = value(kWidth) < .299 ? 0 : std::clamp(value(kWidth) / 100, .003, .4);
   r.semitones = value(kTranspose);
+  r.keep_envelope = GetParam(kKeepTiming + pad)->Bool();
   for (int i = 0; i < 11; i++)
     if (const double v = value(kControls + i); v > -3.05) {
       r.held |= 1u << knobs[i];
@@ -384,7 +396,8 @@ PadRequest Drumform::request(int pad) const {
   if (pad == DRUMFORM_CYMBAL) r.tail = GetParam(param(pad, kTail))->Int();
   for (int i = 0; i < 3; i++) r.timing[i] = value(kTiming + i);
   for (int i = 0; i < 4; i++) r.tone[i] = value(kTone + i);
-  if (r.semitones || r.held >> DRUMFORM_PITCH & 1) r.hz = 0; // the later choice wins
+  const double target = GetParam(kPitchTarget)->Value();
+  if (pad == DRUMFORM_KICK && target > noTarget + .5 && !r.semitones && !(r.held >> DRUMFORM_PITCH & 1)) r.hz = std::max(target, 32.);
   return q;
 }
 
@@ -422,7 +435,7 @@ void Drumform::remember(int index, bool params) {
   Past past{pad.sound, {}};
   if (params) {
     for (int i = 0; i < kPadParams; i++) past.params.push_back(GetParam(param(index, i))->Value());
-    for (const int id : {kReload + index, kVariation + index}) past.params.push_back(GetParam(id)->Value());
+    for (const int id : {kReload + index, kVariation + index, kKeepTiming + index, int(kPitchTarget)}) past.params.push_back(GetParam(id)->Value());
   }
   pad.history.push_back(std::move(past));
   if (pad.history.size() > 200) pad.history.erase(pad.history.begin());
@@ -509,12 +522,15 @@ void Drumform::previousSound() {
     for (int i = 0; i < kPadParams; i++) setParam(param(selected_, i), past.params[i]);
     setParam(kReload + selected_, past.params[kPadParams]);
     setParam(kVariation + selected_, past.params[kPadParams + 1]);
+    setParam(kKeepTiming + selected_, past.params[kPadParams + 2]);
+    if (selected_ == DRUMFORM_KICK) setParam(kPitchTarget, past.params[kPadParams + 3]);
   }
   audition_ = selected_;
   showPad();
 }
 void Drumform::resetControls() {
   for (int i = 0; i < 11; i++) setParam(param(selected_, kControls + i), automatic);
+  if (selected_ == DRUMFORM_KICK) setParam(kPitchTarget, noTarget);
   {
     std::lock_guard<std::mutex> lock(padsMutex_);
     auto& sound = pads_[selected_].sound;
@@ -524,6 +540,15 @@ void Drumform::resetControls() {
     sound = plain;
   }
   showPad();
+}
+void Drumform::holdControls() {
+  const auto hit = kit_.hit(selected_);
+  if (!hit) return;
+  const bool pitched = request(selected_).settings.hz > 0; // the target decides
+  for (int i = 0; i < 11; i++) {
+    const int id = param(selected_, kControls + i);
+    if (GetParam(id)->Value() < -3.05 && !(pitched && knobs[i] == DRUMFORM_PITCH)) setParam(id, hit->controls[knobs[i]]);
+  }
 }
 
 // ---- presets and kits ----
@@ -544,8 +569,6 @@ void Drumform::load(const PadPreset& preset) {
   sound.prompt = preset.request.prompt;
   sound.seed = r.seed;
   sound.styleSeed = r.style_seed;
-  sound.hz = r.hz;
-  sound.keepEnvelope = r.keep_envelope;
   sound.dips = r.dips;
   sound.pinned = r.pinned;
   std::copy_n(r.pin_times, 3, sound.pinTimes.begin());
@@ -560,6 +583,8 @@ void Drumform::load(const PadPreset& preset) {
   setParam(param(pad, kSuggest), r.suggest * 100);
   setParam(param(pad, kWidth), r.width * 100);
   setParam(param(pad, kTranspose), r.semitones);
+  setParam(kKeepTiming + pad, r.keep_envelope);
+  if (pad == DRUMFORM_KICK) setParam(kPitchTarget, r.hz > 0 ? r.hz : noTarget);
   for (int i = 0; i < 11; i++) {
     const int c = knobs[i];
     const bool pitched = r.hz > 0 && c == DRUMFORM_PITCH; // the target decides
@@ -814,11 +839,14 @@ void Drumform::layout(IGraphics& graphics) {
   const auto heading = [&](float top, const char* title, const char* help) {
     g->AttachControl(new IPanelControl(IRECT(left, top, right, top + 1), FrameSoft()));
     g->AttachControl(new ITextControl(IRECT(left, top + 7, left + 84, top + 29), title, Label(14.f, COLOR_WHITE)));
-    g->AttachControl(new ITextControl(IRECT(left + 86, top + 7, right - 130, top + 29), help, Label(10.5f)));
+    g->AttachControl(new ITextControl(IRECT(left + 86, top + 7, right - 176, top + 29), help, Label(10.5f)));
   };
   heading(379, "controls", "auto follows the prompt and seed. drag to hold a value, double-click to let go.");
   heading(585, "finish", "edits to the finished hit, without running the network again.");
-  g->AttachControl(at(IRECT(right - 110, 386, right, 408), new Button([this](IControl*) { resetControls(); }, "all auto", Button::Icon::none, 11.f)));
+  g->AttachControl(at(IRECT(right - 168, 386, right - 88, 408), new Button([this](IControl*) { holdControls(); }, "hold all", Button::Icon::none, 11.f)))
+      ->SetTooltip("Hold every control where this hit has it, so new takes and prompts keep its shape");
+  g->AttachControl(at(IRECT(right - 80, 386, right, 408), new Button([this](IControl*) { resetControls(); }, "all auto", Button::Icon::none, 11.f)))
+      ->SetTooltip("Let every control follow the prompt and seed again");
   struct Row { int which; const char* label; const char* tip; };
   static constexpr Row first[] = {
     {kAmount, "prompt strength", "How strongly the prompt colors the sound"},
@@ -870,6 +898,11 @@ void Drumform::layout(IGraphics& graphics) {
                      "Switch it off to keep the last one you heard, or use < to step back through them.");
     g->AttachControl(at(IRECT(side, 256, right, 292), new Slider(kVariation + pad, "variation")), kNoTag, group.c_str())
         ->SetTooltip("How far reloaded takes stray. Zero is the same drum hit again, and 100% is a new take every time.");
+    g->AttachControl(at(IRECT(right - 110, 592, right, 614), new Switch(kKeepTiming + pad, "keep timing", false)), kNoTag, group.c_str())
+        ->SetTooltip("Hold the envelope while you transpose, instead of stretching it");
+    if (pad == DRUMFORM_KICK)
+      g->AttachControl(at(column(418 + 2 * 46, 40, 4, 3), new Slider(kPitchTarget, "tune to", true)), kTuneTo, group.c_str())
+          ->SetTooltip("Aim the kick at a pitch. Use transpose instead to move a hit you already like.");
     if (pad == DRUMFORM_CYMBAL)
       g->AttachControl(at(column(418 + 2 * 46 - 2, 42, 4, 3), new Choice(param(pad, kTail), "tail")), kNoTag, group.c_str())
           ->SetTooltip("Fixed is two seconds. Natural rings out for up to six, and motion adds movement.");
@@ -1030,6 +1063,7 @@ void Drumform::updateWindow(IGraphics& g) {
     if (hit)
       for (int c = 0; c < 11; c++)
         static_cast<ui::Slider*>(g.GetControlWithTag(kPadControls + i * kPadParams + kControls + c))->SetChosen(hit->controls[knobs[c]]);
+    if (hit && i == DRUMFORM_KICK) static_cast<ui::Slider*>(g.GetControlWithTag(kTuneTo))->SetChosen(kit_.hz(i, hit->controls[DRUMFORM_PITCH]));
   }
   const auto& hit = shown_[selected_];
   if (!hit) static_cast<WaveControl*>(g.GetControlWithTag(kWave))->setHit(nullptr);
@@ -1071,11 +1105,11 @@ void Drumform::updateWindow(IGraphics& g) {
     std::string extra;
     const auto add = [&](const std::string& text) { extra += (extra.empty() ? "" : ", ") + text; };
     if (sound.styleSeed >= 0) add("style seed " + std::to_string(sound.styleSeed));
-    if (sound.hz > 0) add("a pitch target");
-    if (sound.keepEnvelope) add("kept timing");
     if (sound.pinned) add("pinned targets");
     if (!sound.dips) add("no cymbal filter");
     if (!extra.empty()) notes = "from the preset: " + extra + ". all auto clears this.";
+    if (selected_ == DRUMFORM_KICK && GetParam(kPitchTarget)->Value() > noTarget + .5 && !request(selected_).settings.hz)
+      notes = "tune to waits while transpose or pitch is set. double-click those to use it.";
   }
   for (size_t at = 0; (at = notes.find('\n', at)) != std::string::npos; at += 2) // notes are sentences, some without a period
     notes.replace(at, 1, at && notes[at - 1] == '.' ? " " : ". ");
@@ -1171,15 +1205,17 @@ bool Drumform::SerializeState(IByteChunk& chunk) const {
   chunk.Put(&stateVersion);
   const int selected = selected_;
   chunk.Put(&selected);
-  for (const auto& pad : pads_) {
-    const auto& s = pad.sound;
+  for (const auto& p : pads_) {
+    const auto& s = p.sound;
     chunk.PutStr(s.prompt.c_str());
     chunk.Put(&s.seed);
-    const int flags = s.frozen | s.keepEnvelope << 1 | s.dips << 2 | s.pinned << 3;
+    const int pad = static_cast<int>(&p - pads_.data());
+    const int flags = s.frozen | GetParam(kKeepTiming + pad)->Bool() << 1 | s.dips << 2 | s.pinned << 3;
     chunk.Put(&flags);
     chunk.Put(&s.base);
     chunk.Put(&s.styleSeed);
-    chunk.Put(&s.hz);
+    const double target = pad == DRUMFORM_KICK && GetParam(kPitchTarget)->Value() > noTarget + .5 ? GetParam(kPitchTarget)->Value() : 0;
+    chunk.Put(&target);
     chunk.Put(&s.pinTimes);
     chunk.Put(&s.pinLevels);
   }
@@ -1194,6 +1230,8 @@ int Drumform::UnserializeState(const IByteChunk& chunk, int startPos) {
   const auto get = [&](auto& value) { if (position >= 0) position = chunk.Get(&value, position); };
   get(selected);
   std::array<Pad, PADS> pads;
+  std::array<double, kParams> missing; // for states from before a parameter
+  for (int id = 0; id < kParams; id++) missing[id] = GetParam(id)->GetDefault();
   for (auto& pad : pads) {
     auto& s = pad.sound;
     WDL_String text;
@@ -1203,10 +1241,13 @@ int Drumform::UnserializeState(const IByteChunk& chunk, int startPos) {
     if (version < 2) continue;
     int flags = 4;
     get(flags);
-    s.frozen = flags & 1, s.keepEnvelope = flags & 2, s.dips = flags & 4, s.pinned = flags & 8;
+    s.frozen = flags & 1, s.dips = flags & 4, s.pinned = flags & 8;
+    missing[kKeepTiming + (&pad - pads.data())] = (flags & 2) != 0;
     get(s.base);
     get(s.styleSeed);
-    get(s.hz);
+    double target = 0;
+    get(target);
+    if (target > 0) missing[kPitchTarget] = target;
     get(s.pinTimes);
     get(s.pinLevels);
   }
@@ -1218,7 +1259,7 @@ int Drumform::UnserializeState(const IByteChunk& chunk, int startPos) {
   }
   selected_ = std::clamp(selected, 0, PADS - 1);
   for (int id = 0; id < kParams; id++) {
-    double value = GetParam(id)->GetDefault();
+    double value = missing[id];
     if (id < count) get(value);
     if (position >= 0) GetParam(id)->Set(value);
   }

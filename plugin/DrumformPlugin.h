@@ -12,7 +12,7 @@ enum PadParam {
   kDetail = kControls + 11, kTail,
   kTiming, kLevel = kTiming + 3, kTone, kPadParams = kTone + 4
 };
-enum Params { kDevice, kPads, kReload = kPads + PADS * kPadParams, kVariation = kReload + PADS, kOneDrum = kVariation + PADS, kFollow, kParams };
+enum Params { kDevice, kPads, kReload = kPads + PADS * kPadParams, kVariation = kReload + PADS, kOneDrum = kVariation + PADS, kFollow, kKeepTiming, kPitchTarget = kKeepTiming + PADS, kParams };
 
 namespace iplug::igraphics { class IPopupMenu; }
 
@@ -44,8 +44,7 @@ private:
     bool frozen = false;
     std::array<float, DRUMFORM_CONTROLS> base{};
     int64_t styleSeed = -1;
-    double hz = 0;
-    bool keepEnvelope = false, dips = true, pinned = false;
+    bool dips = true, pinned = false;
     std::array<double, 3> pinTimes{};
     std::array<double, 4> pinLevels{};
   };
@@ -66,6 +65,7 @@ private:
   void rollSeed();
   void previousSound();
   void resetControls();
+  void holdControls(); // where the hit on show has them
 
   void load(const PadPreset& preset);
   void openFiles(const std::vector<std::string>& paths); // presets, tagged WAVs or kit folders
