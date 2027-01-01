@@ -2,6 +2,7 @@
 #include "IPlug_include_in_plug_hdr.h"
 #include "Files.h"
 
+#include <chrono>
 #include <filesystem>
 
 // Each pad has these, in the order of the window.
@@ -11,7 +12,7 @@ enum PadParam {
   kDetail = kControls + 11, kTail,
   kTiming, kLevel = kTiming + 3, kTone, kPadParams = kTone + 4
 };
-enum Params { kDevice, kPads, kReload = kPads + PADS * kPadParams, kVariation = kReload + PADS, kOneDrum = kVariation + PADS, kParams };
+enum Params { kDevice, kPads, kReload = kPads + PADS * kPadParams, kVariation = kReload + PADS, kOneDrum = kVariation + PADS, kFollow, kParams };
 
 namespace iplug::igraphics { class IPopupMenu; }
 
@@ -33,6 +34,7 @@ private:
   void layout(iplug::igraphics::IGraphics& graphics);
   void showPad();
   void updateWindow(iplug::igraphics::IGraphics& graphics);
+  void followHits(iplug::igraphics::IGraphics& graphics, uint32_t played); // shows the drum that was hit
 
   // What a pad plays, apart from its parameters.
   struct Sound {
@@ -94,6 +96,7 @@ private:
   std::array<HitPtr, PADS> shown_;
   std::atomic<int> selected_{0};
   std::unique_lock<std::recursive_timed_mutex> opening_;
+  std::chrono::steady_clock::time_point chosen_, jumped_; // when a pad was last clicked, and the last jump to one
   int audition_ = -1; // a pad to play when its render is done
   std::filesystem::path model_;
   std::string notice_;

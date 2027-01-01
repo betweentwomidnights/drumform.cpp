@@ -332,6 +332,7 @@ Drumform::Drumform(const InstanceInfo& info) : Plugin(info, MakeConfig(kParams, 
     GetParam(kVariation + pad)->InitDouble(named("variation").c_str(), 100, 0, 100, 1, "%");
   }
   GetParam(kOneDrum)->InitBool("One drum", false);
+  GetParam(kFollow)->InitBool("Follow hits", false, "", IParam::kFlagCannotAutomate);
   findModel();
   try {
     diceName_ = firstLine(dicePointer());
@@ -760,13 +761,15 @@ void Drumform::layout(IGraphics& graphics) {
       ->SetTooltip("Save all six pads, or load them");
   g->AttachControl(at(IRECT(left + 236, 19, left + 316, 43), new Switch(kOneDrum, "one drum", false)))
       ->SetTooltip("Every note plays the selected drum, and only that one renders. For a pad of a Drum Rack.");
+  g->AttachControl(at(IRECT(left + 324, 19, left + 404, 43), new Switch(kFollow, "follow hits", false)))
+      ->SetTooltip("Show each drum as it is hit. It holds still while the mouse is below the pads.");
   g->AttachControl(at(IRECT(right - 300, 17, right - 150, 43), new Button([this](IControl*) { chooseModel(); }, "model...", Button::Icon::none, 11.f)), kModelButton);
   g->AttachControl(at(IRECT(right - 138, 17 - labelPitch, right, 43), new Choice(kDevice, "")))
       ->SetTooltip("A hit takes well under a second on a recent GPU, and several seconds on the CPU");
   g->AttachControl(new ITextControl(IRECT(left, 47, right, 67), "", Label(12.f, COLOR_WHITE)), kStatus);
 
   for (int pad = 0; pad < PADS; pad++)
-    g->AttachControl(at(column(76, 96, PADS, pad), new PadControl(pad, [this](int p) { selectPad(p); clicked_ |= 1u << p; }, dropped)), kPadTags + pad);
+    g->AttachControl(at(column(76, 96, PADS, pad), new PadControl(pad, [this](int p) { selectPad(p); chosen_ = std::chrono::steady_clock::now(); clicked_ |= 1u << p; }, dropped)), kPadTags + pad);
 
   // The selected pad.
   g->AttachControl(at(IRECT(left, 184, right - 304, 216), new TextField("", "describe the sound, or leave it to the seed", 240,
@@ -959,8 +962,33 @@ void Drumform::showPad() { // after a change to the selection, its seed or a res
   g->SetAllControlsDirty();
 }
 
+// Jumps to the drum that was hit, but never away from something that is being edited.
+void Drumform::followHits(IGraphics& g, uint32_t played) {
+  using namespace std::chrono;
+  const auto now = steady_clock::now();
+  if (!played || !GetParam(kFollow)->Bool() || now - chosen_ < seconds(2) || g.ControlIsCaptured() || g.IsInPlatformTextEntry()) return;
+  float x = 0, y = 0;
+  g.GetMouseLocation(x, y);
+  if (g.GetMouseOver() >= 0 && y > 178) return; // below the pads, where a click changes the drum on show
+  for (const int panel : {kDicePanel, kKitPanel, kAbout}) if (!g.GetControlWithTag(panel)->IsHidden()) return;
+  // Of drums hit together, the first of these shows. Hats are last, as they play along with everything.
+  static constexpr int order[] = {DRUMFORM_KICK, DRUMFORM_SNARE, DRUMFORM_CLAP, DRUMFORM_CYMBAL, DRUMFORM_PERC, DRUMFORM_HAT};
+  for (const int pad : order) {
+    if (pad == selected_) {
+      if (played >> pad & 1) jumped_ = now;
+      if (played >> pad & 1 || now - jumped_ < milliseconds(60)) return; // the rest came with it, a moment late
+    } else if (played >> pad & 1) {
+      selected_ = pad;
+      jumped_ = now;
+      showPad();
+      return;
+    }
+  }
+}
+
 void Drumform::updateWindow(IGraphics& g) {
   const uint32_t played = played_.exchange(0);
+  followHits(g, played);
   for (int i = 0; i < PADS; i++) {
     auto* pad = static_cast<PadControl*>(g.GetControlWithTag(kPadTags + i));
     pad->fade();
