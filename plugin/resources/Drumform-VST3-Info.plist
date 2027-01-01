@@ -7,7 +7,7 @@
 	<key>CFBundleExecutable</key>
 	<string>Drumform</string>
 	<key>CFBundleGetInfoString</key>
-	<string>Drumform v0.8.0 Copyright 2026 the collabage patch</string>
+	<string>Drumform v0.1.0 Copyright 2026 the collabage patch</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.thecollabagepatch.vst3.Drumform</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -17,14 +17,14 @@
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.8.0</string>
+	<string>0.1.0</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleVersion</key>
-	<string>0.8.0</string>
+	<string>0.1.0</string>
 	<key>CSResourcesFileMapped</key>
 	<true/>
 	<key>LSMinimumSystemVersion</key>
-	<string>14.0</string>
+	<string>13.3</string>
 </dict>
 </plist>

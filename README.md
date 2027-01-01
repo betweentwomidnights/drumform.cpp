@@ -6,21 +6,24 @@ A C++ port of [Drumform](https://github.com/sebastienlarivee/drumform), Sebastie
 
 The model, its training and its sound are all Sebastien's work. Try his [Studio in the browser](https://huggingface.co/spaces/sebastienlarivee/drumform), and see [his repository](https://github.com/sebastienlarivee/drumform) for the architecture and fine-tuning.
 
-## Build
+## Install
 
-Windows, with Visual Studio 2022. Vulkan builds need the [Vulkan SDK](https://vulkan.lunarg.com/), and CUDA builds the CUDA toolkit.
+[Releases](https://github.com/betweentwomidnights/drumform.cpp/releases) have the plug-in with its standalone app, and the command line tool, for Windows and for macOS 13.3 or later on Apple silicon.
 
-```powershell
-git clone --recurse-submodules https://github.com/betweentwomidnights/drumform.cpp
-cd drumform.cpp
-.\build.cmd vulkan
-```
-
-`build.cmd` takes `cpu`, `vulkan`, `cuda` or `plugin`. Other systems can use CMake directly with `-DDRUMFORM_VULKAN=ON`, `-DDRUMFORM_CUDA=ON` or `-DDRUMFORM_METAL=ON`, but only Windows has been tested.
+1. Download [`drumform-v1-f16.gguf`](https://huggingface.co/thepatch/drumform-v1-GGUF/resolve/main/drumform-v1-f16.gguf?download=true) and put it in `models` in the [settings folder](#plug-in), or choose it in the window.
+2. Copy `Drumform.vst3` to `C:\Program Files\Common Files\VST3` on Windows or `~/Library/Audio/Plug-Ins/VST3` on macOS.
 
 ## Models
 
-Convert the original weights once, in Drumform's own Python environment:
+Sebastien's weights, converted to GGUF, are at [thepatch/drumform-v1-GGUF](https://huggingface.co/thepatch/drumform-v1-GGUF). You need one file.
+
+| File | Size | Against the original |
+| --- | --- | --- |
+| `drumform-v1-f16.gguf` (default) | 304 MiB | very close |
+| `drumform-v1-f32.gguf` | 510 MiB | the reference |
+| `drumform-v1-q8_0.gguf` | 207 MiB | the same kind of hit, with small differences |
+
+To convert the [official weights](https://huggingface.co/sebastienlarivee/drumform-v1) yourself, use Drumform's own Python environment. `--type` picks `f16`, `f32` or `q8_0`.
 
 ```sh
 git clone https://github.com/sebastienlarivee/drumform && cd drumform
@@ -31,11 +34,29 @@ uv run --no-sync python ../drumform.cpp/tools/convert_to_gguf.py <model folder> 
 
 The model folder is `models--sebastienlarivee--drumform-v1/snapshots/<revision>` in your Hugging Face cache.
 
-| `--type` | Size | Against the original |
-| --- | --- | --- |
-| `f16` (default) | 304 MiB | very close |
-| `f32` | 510 MiB | the reference |
-| `q8_0` | 207 MiB | the same kind of hit, with small differences |
+## Build
+
+Clone with the submodules. For the plug-in, also fetch the VST3 SDK, from Git Bash on Windows:
+
+```sh
+git clone --recurse-submodules https://github.com/betweentwomidnights/drumform.cpp
+cd drumform.cpp/plugin/vendor/iPlug2/Dependencies/IPlug && ./download-vst3-sdk.sh
+```
+
+**Windows** needs Visual Studio 2022, and the [Vulkan SDK](https://vulkan.lunarg.com/) or the CUDA toolkit for those backends. `build.cmd` takes `cpu`, `vulkan`, `cuda` or `plugin`.
+
+```powershell
+.\build.cmd vulkan
+```
+
+**macOS** needs Xcode, and uses Metal:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel                      # command line
+cmake -S plugin -B build-plugin -DCMAKE_BUILD_TYPE=Release && cmake --build build-plugin --parallel   # plug-in
+```
+
+The command line tool should also build on Linux, with `-DDRUMFORM_VULKAN=ON` or `-DDRUMFORM_CUDA=ON`, but nobody has tried it yet. [Making a release](releases/README.md) explains the signed builds.
 
 ## Command line
 
@@ -51,13 +72,7 @@ Run it without arguments for every option. WAVs carry their settings, so Drumfor
 
 ## Plug-in
 
-`build.cmd plugin` makes a standalone app and a VST3 in `build-plugin\out\`. First fetch the VST3 SDK, from Git Bash:
-
-```sh
-cd plugin/vendor/iPlug2/Dependencies/IPlug && ./download-vst3-sdk.sh
-```
-
-Copy `Drumform.vst3` to `C:\Program Files\Common Files\VST3`. ggml and its Vulkan backend are linked in, so there is nothing else to install. The plug-in looks for the model in `models` in its settings folder, or choose the file in the window.
+The build makes a standalone app and a VST3 in `build-plugin/out`. ggml and its GPU backend are linked in, so there is nothing else to install. The plug-in looks for the model in `models` in its settings folder, or choose the file in the window.
 
 - **Pads** follow the General MIDI drum map: kick 36, snare 38, clap 39, hat 42, cymbal 49, perc 45. Velocity sets how loud a hit is, not its tone.
 - **The dice** rolls a prompt idea for the selected drum and keeps the seed. **New take** keeps the prompt and rolls the seed, and `<` goes back.

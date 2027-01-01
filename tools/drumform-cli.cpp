@@ -145,6 +145,12 @@ int wmain(int argc, wchar_t** argv) {
         if (n > 1) WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, &s[0], n, nullptr, nullptr);
         args.push_back(s);
     }
+#ifdef DRUMFORM_DELAYED_VULKAN
+    if (!LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+        std::fprintf(stderr, "Drumform needs Vulkan. Update this computer's graphics driver.\n");
+        return 1;
+    }
+#endif
 #else
 int main(int argc, char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);
