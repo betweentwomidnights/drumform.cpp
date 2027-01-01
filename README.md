@@ -109,7 +109,9 @@ A two-second hit on a laptop RTX 5070 and Core Ultra 9 275HX, once the model is 
 | CUDA | 0.5 to 0.9 s |
 | CPU, 8 threads | about 5 s |
 
-The first hit after starting takes a few seconds longer on Vulkan while it prepares shaders.
+On a MacBook Air with an M4, Metal takes 1.3 to 1.8 s, or about 3 s for hats and cymbals. The CPU takes about 16 s for a snare.
+
+The first hit after starting takes a few seconds longer on Vulkan while it prepares shaders. On macOS the first start of a new version takes 5 to 15 s longer for the same reason.
 
 ## Accuracy
 

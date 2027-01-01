@@ -381,7 +381,8 @@ static int automate(const char* model, const std::string& only) {
       double late = 0, worst = 0, failed = 0;
       std::map<uint64_t, double> renders; // what each take took, by serial
       std::vector<std::pair<double, PadRequest>> moves;
-      for (double next = 2; now() < 5;) {
+      const double warm = std::max(2., render * 3); // until it holds several takes, which is later on a slow GPU
+      for (double next = warm; now() < warm + 3;) {
         if (const auto take = kit.heard(DRUMFORM_SNARE)) { // the window follows the take it heard
           request.settings.seed = take->request.settings.seed;
           request.settings.frozen = take->request.settings.frozen;
