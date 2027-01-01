@@ -69,11 +69,12 @@ static int refinish(const char* model) {
     auto* plain = drumform_render(engine, &r, nullptr, nullptr, error, sizeof(error));
     const drumform_hit* from = plain;
     std::vector<drumform_hit*> made;
-    for (int i = 0; i < 4; i++) {
-      r.tone[0] = i == 0 || i == 3 ? 4 : 0, r.timing[2] = i == 1 || i == 3 ? 40 : 0, r.semitones = i == 2 ? -7 : i == 3 ? 5 : 0;
+    for (int i = 0; i < 5; i++) {
+      r.keep_envelope = i == 4;
+      r.tone[0] = i == 0 || i >= 3 ? 4 : 0, r.timing[2] = i == 1 || i >= 3 ? 40 : 0, r.semitones = i == 2 ? -7 : i >= 3 ? 5 : 0;
       auto* full = drumform_render(engine, &r, nullptr, nullptr, error, sizeof(error));
       auto* quick = drumform_refinish(from, &r, error, sizeof(error)); // from the one before
-      static constexpr const char* names[] = {"tone", "timing", "transpose", "all three"};
+      static constexpr const char* names[] = {"tone", "timing", "transpose", "all three", "and keep timing"};
       std::printf("     %s %s in %.3f s\n", drumform_instrument_name(instrument), names[i], quick ? quick->seconds : 0);
       expect(full && quick && full->frames == quick->frames && std::equal(full->audio, full->audio + full->frames * full->channels, quick->audio) &&
              !std::strcmp(full->preset, quick->preset) && !std::strcmp(full->limited, quick->limited), "a new finish matches a full render");
@@ -380,7 +381,8 @@ static int automate(const char* model, const std::string& only) {
       double late = 0, worst = 0, failed = 0;
       std::map<uint64_t, double> renders; // what each take took, by serial
       std::vector<std::pair<double, PadRequest>> moves;
-      for (double next = 2; now() < 5;) {
+      const double warm = std::max(2., render * 3); // until it holds several takes, which is later on a slow GPU
+      for (double next = warm; now() < warm + 3;) {
         if (const auto take = kit.heard(DRUMFORM_SNARE)) { // the window follows the take it heard
           request.settings.seed = take->request.settings.seed;
           request.settings.frozen = take->request.settings.frozen;

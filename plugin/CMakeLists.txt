@@ -26,7 +26,7 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE) # its runtime would be one more DLL to ship
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE) # AVX2, not this computer's own instruction set
 option(DRUMFORM_TRIM_SOURCE_PATHS "" ON)
-add_subdirectory(.. drumform)
+add_subdirectory(.. drumform) # -DDRUMFORM_BUILD_TOOLS=ON adds the command line tool and the parity test
 
 # A development build finds the models in this checkout. Turn it off for builds you share.
 option(DRUMFORM_EMBED_DEV_PATHS "Look for models in this checkout's models folder" ON)
@@ -54,7 +54,12 @@ iplug_add_plugin(Drumform
   RC_INCLUDE_DIRS "${IPLUG2_DIR}/Examples/IPlugEffect/resources/fonts"
   FORMATS APP VST3)
 if(WIN32 AND DRUMFORM_VULKAN)
-  foreach(_target Drumform-app Drumform-vst3)
+  set(_delayed Drumform-app Drumform-vst3)
+  if(DRUMFORM_BUILD_TOOLS) # the command line tool that releases ship: one file, like the plug-in
+    target_compile_definitions(drumform-cli PRIVATE DRUMFORM_DELAYED_VULKAN)
+    list(APPEND _delayed drumform-cli drumform-parity)
+  endif()
+  foreach(_target ${_delayed})
     target_link_options(${_target} PRIVATE /DELAYLOAD:vulkan-1.dll)
     target_link_libraries(${_target} PRIVATE delayimp)
   endforeach()

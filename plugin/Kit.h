@@ -32,7 +32,7 @@ struct PadRequest {
   bool sameDrum(const PadRequest& other) const;
   bool sameSource(const PadRequest& other) const;
   bool sameSettings(const PadRequest& other) const; // the sliders for the network, and variation
-  bool sameFinish(const PadRequest& other) const;   // timing, tone and transpose
+  bool sameFinish(const PadRequest& other) const;   // timing, tone, transpose and keep timing
   bool sameSound(const PadRequest& other) const;    // apart from reload and variation
   bool operator==(const PadRequest& other) const {
     return reload == other.reload && variation == other.variation && sameSound(other);
@@ -81,6 +81,7 @@ public:
   HitPtr hit(int pad) const;
   std::string error(int pad) const;
   bool times(int pad, drumform::Times& times) const; // what attack, body and decay stand for, once the model is loaded
+  double hz(int pad, double pitch) const; // the pitch control in Hz, or 0 before the model is loaded
   int fresh(int pad) const;         // takes nobody heard yet
   SamplePtr heard(int pad);         // the last take a reloading pad played, or null
   bool refilling() const;           // a reloading pad is about to run out of fresh takes at its settings
@@ -125,6 +126,7 @@ private:
   std::array<Slot, PADS> slots_;
   std::string model_, device_, message_;
   std::array<drumform::Times, PADS> times_;
+  std::array<std::array<double, 2>, PADS> pitch_{}; // center and scale, in log2 of Hz
   uint64_t configured_ = 0;
   double rate_ = 0;
   bool quit_ = false;
