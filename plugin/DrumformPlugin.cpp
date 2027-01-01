@@ -21,7 +21,7 @@ constexpr bool hostedPlugin = true;
 constexpr bool hostedPlugin = false;
 #endif
 constexpr int stateVersion = 1;
-enum Tags { kStatus = 1, kModelButton, kPrompt, kPrevious, kSeed, kDice, kWave, kSave, kNotes, kPadTags, kPadControls = kPadTags + PADS };
+enum Tags { kStatus = 1, kModelButton, kPrompt, kPrevious, kSeed, kDice, kWave, kSave, kNotes, kAbout, kPadTags, kPadControls = kPadTags + PADS };
 
 constexpr const char* padNotes[PADS] = {"C1", "D1", "D#1", "F#1", "C#2", "A1"}; // with middle C as C3
 constexpr int knobs[11] = {DRUMFORM_ATTACK, DRUMFORM_BODY, DRUMFORM_DECAY, DRUMFORM_BASS, DRUMFORM_LOW_MID, DRUMFORM_UPPER_MID,
@@ -162,6 +162,62 @@ private:
   double seconds_ = 0;
   bool pressed_ = false;
   float x_ = 0, y_ = 0;
+};
+
+// Credits over the whole window. A click anywhere but a link closes it.
+class AboutPanel : public IControl {
+public:
+  explicit AboutPanel(const IRECT& window) : IControl(window) {}
+  void Draw(IGraphics& g) override {
+    g.FillRect(IColor(215, 0, 0, 0), mRECT);
+    const auto box = panel();
+    g.FillRoundRect(ui::PanelDark(), box, ui::corner);
+    g.DrawRoundRect(ui::Frame(), box, ui::corner);
+    const auto line = [&](float top, const IText& style, const char* text) {
+      g.DrawText(style, text, IRECT(box.L + 24, box.T + top, box.R - 24, box.T + top + 24));
+    };
+    line(18, ui::Label(21.f, COLOR_WHITE), "drumform");
+    line(18, ui::Label(11.f, ui::TextFaint(), EAlign::Far), PLUG_VERSION_STR);
+    line(56, ui::Label(14.f, COLOR_WHITE), "model and sound by Sebastien Larivee");
+    line(138, ui::Label(12.f), "c++ port and plug-in by " PLUG_MFR);
+    line(214, ui::Label(10.5f, ui::TextFaint()), "MIT licensed. made with ggml and iPlug2.");
+    for (int i = 0; i < 3; i++) {
+      const bool over = i == over_;
+      g.FillRoundRect(over ? ui::Red() : ui::ButtonFill(), link(i), ui::corner);
+      g.DrawRoundRect(ui::Red(), link(i), ui::corner);
+      g.DrawText(ui::Label(12.f, over ? COLOR_BLACK : COLOR_WHITE, EAlign::Center), links[i].label, link(i));
+    }
+  }
+  void OnMouseOver(float x, float y, const IMouseMod&) override { hover(at(x, y)); }
+  void OnMouseOut() override { hover(-1); }
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override {
+    if (!mod.L) return;
+    if (const int i = at(x, y); i >= 0) GetUI()->OpenURL(links[i].url);
+    else Hide(true);
+  }
+
+private:
+  struct Link { const char *label, *url; };
+  static constexpr Link links[3] = {{"his drumform on github", "https://github.com/sebastienlarivee/drumform"},
+                                    {"@eschatolocation on twitter", "https://twitter.com/eschatolocation"},
+                                    {"drumform.cpp on github", PLUG_URL_STR}};
+  IRECT panel() const { return mRECT.GetCentredInside(456, 252); }
+  IRECT link(int i) const {
+    const auto box = panel();
+    const float x = box.L + 24 + (i == 1 ? 208 : 0), y = box.T + (i == 2 ? 168 : 88);
+    return IRECT(x, y, x + 200, y + 32);
+  }
+  int at(float x, float y) const {
+    for (int i = 0; i < 3; i++) if (link(i).Contains(x, y)) return i;
+    return -1;
+  }
+  void hover(int i) {
+    if (i == over_) return;
+    over_ = i;
+    GetUI()->SetMouseCursor(i >= 0 ? ECursor::HAND : ECursor::ARROW);
+    SetDirty(false);
+  }
+  int over_ = -1;
 };
 
 void setText(IGraphics& g, int tag, const std::string& text, IColor color) {
@@ -368,7 +424,9 @@ void Drumform::layout(IGraphics& graphics) {
   g->AttachPanelBackground(Background());
   g->EnableMouseOver(true);
   g->EnableTooltips(true);
-  g->AttachControl(new ITextControl(IRECT(left, 14, left + 200, 44), "drumform", Label(21.f, COLOR_WHITE)));
+  g->AttachControl(new ITextControl(IRECT(left, 14, left + 96, 44), "drumform", Label(21.f, COLOR_WHITE)));
+  g->AttachControl(at(IRECT(left + 104, 19, left + 162, 43), new Button([g](IControl*) { g->GetControlWithTag(kAbout)->Hide(false); }, "about", Button::Icon::none, 11.f)))
+      ->SetTooltip("Who made Drumform");
   g->AttachControl(at(IRECT(right - 300, 17, right - 150, 43), new Button([this](IControl*) { chooseModel(); }, "model...", Button::Icon::none, 11.f)), kModelButton);
   g->AttachControl(at(IRECT(right - 138, 17 - labelPitch, right, 43), new Choice(kDevice, "")))
       ->SetTooltip("A hit takes well under a second on a recent GPU, and several seconds on the CPU");
@@ -443,6 +501,7 @@ void Drumform::layout(IGraphics& graphics) {
           ->SetTooltip("Fixed is two seconds. Natural rings out for up to six, and motion adds movement.");
   }
   g->AttachControl(new ITextControl(IRECT(left, PLUG_HEIGHT - 28, right, PLUG_HEIGHT - 8), "", Label(10.5f, TextFaint())), kNotes);
+  g->AttachControl(new AboutPanel(g->GetBounds()), kAbout)->Hide(true); // last, so it covers the rest
   for (auto& hit : shown_) hit.reset();
   showPad();
 }
