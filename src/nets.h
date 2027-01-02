@@ -25,6 +25,9 @@ struct Unsupported : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// Finds the GPUs, which starts their drivers. Once per process, and not needed for the CPU.
+void find_gpus();
+
 class Nets {
 public:
     // device: "" or "gpu" for the largest GPU, "gpu:<index or name>", or "cpu". Only "" may end up on the CPU.

@@ -41,9 +41,6 @@ target_link_libraries(drumform_kit PUBLIC drumform_core)
 if(WIN32)
   target_compile_definitions(drumform_kit PRIVATE NOMINMAX)
   target_link_libraries(drumform_kit PUBLIC shell32 ole32)
-  if(DRUMFORM_VULKAN)
-    target_compile_definitions(drumform_kit PRIVATE DRUMFORM_PLUGIN_VULKAN)
-  endif()
 endif()
 
 iplug_add_plugin(Drumform
@@ -56,7 +53,6 @@ iplug_add_plugin(Drumform
 if(WIN32 AND DRUMFORM_VULKAN)
   set(_delayed Drumform-app Drumform-vst3)
   if(DRUMFORM_BUILD_TOOLS) # the command line tool that releases ship: one file, like the plug-in
-    target_compile_definitions(drumform-cli PRIVATE DRUMFORM_DELAYED_VULKAN)
     list(APPEND _delayed drumform-cli drumform-parity)
   endif()
   foreach(_target ${_delayed})

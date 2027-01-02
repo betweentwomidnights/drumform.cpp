@@ -22,7 +22,8 @@ Or keep it anywhere, and choose it in the window.
 The command line tool needs the model's path:
    drumform-cli snare snare.wav --prompt "short papery snare" -m drumform-v1-f16.gguf
 
-Windows needs a graphics driver with Vulkan, which any recent one has.
+Windows uses the GPU through Vulkan, which any recent graphics driver has.
+Without it the CPU renders, which takes 5 to 15 s a hit.
 macOS needs 13.3 or later on Apple silicon.
 
 Everything here is under the MIT license (LICENSE). The licenses of the

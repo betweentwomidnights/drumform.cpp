@@ -4,6 +4,7 @@
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "gguf.h"
 
 #include <cctype>
@@ -11,6 +12,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+
+#if defined(_WIN32) && defined(DRUMFORM_VULKAN)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 namespace drumform {
 
@@ -25,10 +31,24 @@ static std::string lower(std::string s) {
     return s;
 }
 
+// ggml's list of devices starts every backend. With Vulkan linked to load on first use, that ends the process
+// on a computer without a driver, so look for the loader first and leave the list alone when it is missing.
+static bool has_driver() {
+#if defined(_WIN32) && defined(DRUMFORM_VULKAN)
+    static const bool found = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32) != nullptr;
+    return found;
+#else
+    return true;
+#endif
+}
+void find_gpus() {
+    if (has_driver()) ggml_backend_dev_count();
+}
+
 static ggml_backend_t open_backend(const std::string& request, int threads) {
     if (lower(request) != "cpu") {
         std::vector<ggml_backend_dev_t> gpus;
-        for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        for (size_t i = 0; has_driver() && i < ggml_backend_dev_count(); i++) {
             const auto d = ggml_backend_dev_get(i);
             const auto type = ggml_backend_dev_type(d);
             if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) gpus.push_back(d);
@@ -57,18 +77,17 @@ static ggml_backend_t open_backend(const std::string& request, int threads) {
                 const bool gpu = ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_GPU;
                 if (!chosen || (gpu && !discrete) || (gpu == discrete && total > best)) chosen = d, best = total, discrete = gpu;
             }
-            if (!chosen && request == "gpu") throw fail("This build found no GPU");
+            if (!chosen && request == "gpu") throw fail(has_driver() ? "This build found no GPU" : "There is no Vulkan on this computer. Update its graphics driver, or use the CPU.");
         }
         if (chosen) {
             if (auto b = ggml_backend_dev_init(chosen, nullptr)) return b;
             if (!request.empty()) throw fail(std::string("Could not start ") + ggml_backend_dev_description(chosen));
         }
     }
-    const auto b = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+    const auto b = ggml_backend_cpu_init();
     if (!b) throw fail("No usable compute device");
     if (threads <= 0) threads = std::max(1, std::min(8, (int)std::thread::hardware_concurrency() / 2));
-    const auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(b));
-    if (auto set = (ggml_backend_set_n_threads_t)ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads")) set(b, threads);
+    ggml_backend_cpu_set_n_threads(b, threads);
     return b;
 }
 

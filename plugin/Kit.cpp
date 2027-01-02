@@ -1,20 +1,12 @@
 #include "Kit.h"
 #include "dsp.h"
-
-#include "ggml-backend.h"
+#include "nets.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <map>
-
-#if defined(_WIN32) && defined(DRUMFORM_PLUGIN_VULKAN)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 bool PadRequest::sameDrum(const PadRequest& o) const {
   const auto &a = settings, &b = o.settings;
@@ -83,17 +75,10 @@ std::shared_ptr<Kit::Engine> Kit::open(const std::string& model, const std::stri
   std::lock_guard<std::mutex> lock(mutex);
   auto& entry = engines[device + "|" + model];
   if (auto engine = entry.lock()) return engine;
-#if defined(_WIN32) && defined(DRUMFORM_PLUGIN_VULKAN)
-  {
+  if (device != "cpu") {
     const auto turn = graphicsTurn();
-    // Loaded on first use, so the plug-in itself opens on a computer without Vulkan.
-    if (!LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
-      error = "Drumform needs Vulkan. Update this computer's graphics driver.";
-      return nullptr;
-    }
-    ggml_backend_dev_count(); // starts Vulkan, once per process
+    drumform::find_gpus();
   }
-#endif
   char text[512] = "";
   auto* opened = drumform_open(model.c_str(), device.c_str(), 0, text, sizeof(text));
   if (!opened) {
