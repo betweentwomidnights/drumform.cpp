@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(drumform_cpp VERSION 0.1.0 LANGUAGES C CXX)
+project(drumform_cpp VERSION 0.2.0 LANGUAGES C CXX)
 
 if(WIN32)
     # Keep ggml's nested Vulkan shader build near this build root: long paths break MSBuild.

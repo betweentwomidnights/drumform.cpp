@@ -1,8 +1,8 @@
 #pragma once
 #define PLUG_NAME "Drumform"
 #define PLUG_MFR "the collabage patch"
-#define PLUG_VERSION_HEX 0x00000100
-#define PLUG_VERSION_STR "0.1.0"
+#define PLUG_VERSION_HEX 0x00000200
+#define PLUG_VERSION_STR "0.2.0"
 #define PLUG_UNIQUE_ID 'Drfm'
 #define PLUG_MFR_ID 'Tcpa'
 #define PLUG_URL_STR "https://github.com/betweentwomidnights/drumform.cpp"
