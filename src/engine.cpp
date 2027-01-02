@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "adapter.h"
+#include "flush.h"
 #include "preset.h"
 #include "rng.h"
 #include "text.h"
@@ -95,6 +96,7 @@ template <class C> static void append(std::string& key, const C& values) {
 static void append(std::string& key, std::initializer_list<double> values) { append(key, Vec(values)); }
 
 Hit Engine::render(const drumform_request& r) {
+    const FlushTiny mode;
     validate(r);
     if (r.adapter && r.adapter->base != nets.digest()) throw std::invalid_argument("This fine-tune was made for other Drumform weights");
     const Instrument k = (Instrument)r.instrument;
@@ -156,6 +158,7 @@ Hit Engine::render(const drumform_request& r) {
 }
 
 void edit(Hit& hit, const drumform_request& r) {
+    const FlushTiny mode;
     const Audio& wave = hit.sculptor->hit();
     hit.times = hit.sculptor->times;
     hit.levels = hit.sculptor->levels;
