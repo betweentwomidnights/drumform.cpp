@@ -132,6 +132,14 @@ struct Nets::Impl {
             graphs.erase(id);
             throw fail("Not enough memory on " + name + " for the " + id + " network");
         }
+        // Some backends stop the whole process at an operation they lack.
+        for (int i = 0; !cpu && i < ggml_graph_n_nodes(g->graph); i++) {
+            const Tensor node = ggml_graph_node(g->graph, i);
+            if (ggml_backend_supports_op(backend, node)) continue;
+            const std::string op = ggml_op_desc(node);
+            graphs.erase(id);
+            throw Unsupported(name + " cannot run " + op + ". Use the CPU.");
+        }
         return *g;
     }
 
@@ -148,7 +156,17 @@ struct Nets::Impl {
     }
 };
 
-Nets::Nets(const std::string& path, const std::string& device, int threads) : d(new Impl) {
+Nets::Nets(const std::string& path, const std::string& device, int threads) : path_(path), threads_(threads), open_(device.empty()) { load(device); }
+
+bool Nets::fall_back() {
+    if (!open_ || d->cpu) return false;
+    load("cpu");
+    return true;
+}
+
+void Nets::load(const std::string& device) {
+    const std::string& path = path_;
+    auto d = std::make_unique<Impl>(); // takes the place of the one in use once it is complete
     struct Meta {
         gguf_context* gguf = nullptr;
         ggml_context* ctx = nullptr;
@@ -176,7 +194,7 @@ Nets::Nets(const std::string& path, const std::string& device, int threads) : d(
         for (size_t j = 0; j < gguf_get_arr_n(m.gguf, i); j++) d->lists[key].push_back(gguf_get_arr_str(m.gguf, i, j));
     }
 
-    d->backend = open_backend(device, threads);
+    d->backend = open_backend(device, threads_);
     const auto dev = ggml_backend_get_device(d->backend);
     d->name = std::string(ggml_backend_name(d->backend)) + " (" + ggml_backend_dev_description(dev) + ")";
     d->cpu = ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU;
@@ -211,6 +229,7 @@ Nets::Nets(const std::string& path, const std::string& device, int threads) : d(
         else if (t->type == GGML_TYPE_F64) a.d.assign((const double*)bytes.data(), (const double*)bytes.data() + n);
         else throw fail(path + ": unexpected type for " + t->name);
     }
+    this->d = std::move(d);
 }
 
 Nets::~Nets() = default;

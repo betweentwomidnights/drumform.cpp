@@ -62,6 +62,19 @@ struct Kit::Engine {
   drumform_engine* engine = nullptr;
   std::mutex mutex; // the engine takes one caller at a time
   ~Engine() { drumform_close(engine); }
+  // The device, which can change during a render. Kits share the engine, so ask here and not the engine.
+  std::string name() const {
+    std::lock_guard<std::mutex> lock(named_);
+    return name_;
+  }
+  void rename() { // between renders
+    std::lock_guard<std::mutex> lock(named_);
+    name_ = drumform_backend(engine);
+  }
+
+private:
+  mutable std::mutex named_;
+  std::string name_;
 };
 
 std::shared_ptr<Kit::Engine> Kit::open(const std::string& model, const std::string& device, std::string& error) {
@@ -89,6 +102,7 @@ std::shared_ptr<Kit::Engine> Kit::open(const std::string& model, const std::stri
   }
   auto engine = std::make_shared<Engine>();
   engine->engine = opened;
+  engine->rename();
   entry = engine;
   return engine;
 }
@@ -420,7 +434,7 @@ void Kit::run() {
       engine = open(model, device, error);
       lock.lock();
       if (configured_ != configured) continue;
-      message_ = engine ? drumform_backend(engine->engine) : error;
+      message_ = engine ? engine->name() : error;
       for (int pad = 0; engine && pad < PADS; pad++) {
         for (int i = 0; i < 3; i++) drumform_control_scale(engine->engine, pad, DRUMFORM_ATTACK + i, &times_[pad].center[i], &times_[pad].scale[i]);
         drumform_control_scale(engine->engine, pad, DRUMFORM_PITCH, &pitch_[pad][0], &pitch_[pad][1]);
@@ -456,10 +470,13 @@ void Kit::run() {
       const auto settings = settingsOf(request);
       std::lock_guard<std::mutex> turn(engine->mutex);
       hit = wrap(drumform_render(engine->engine, &settings, cancel, &watch, error, sizeof(error)));
+      engine->rename();
       if (!hit && cancel(&watch)) break;
     }
     const auto sample = hit && rate > 0 ? convert(hit, request, rate) : nullptr;
+    const auto device = engine->name();
     lock.lock();
+    if (configured_ == configured) message_ = device;
     auto& slot = slots_[pad];
     if (sample) sample->stale = slot.wanted.reload && !request.sameSettings(slot.wanted);
     if (!extra && sample) publish(pad, sample, true);

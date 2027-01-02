@@ -29,7 +29,7 @@ VecF body_noise(uint32_t seed);
 class Engine {
 public:
     Engine(const std::string& model, const std::string& device, int threads) : nets(model, device, threads), reader(nets) {}
-    Hit render(const drumform_request& r);
+    Hit render(const drumform_request& r); // on the CPU from then on, when the GPU cannot and the device was left open
     // Core.draw: physical fields for a hit. style may be empty.
     Fields draw(Instrument k, uint32_t seed, const Dials& z, const VecF& style, const VecF& offset, const VecF& shift);
 
@@ -37,6 +37,7 @@ public:
     Reader reader;
 
 private:
+    Hit attempt(const drumform_request& r);
     struct Cache { // one per instrument, so a kit's pads do not evict each other
         std::string body_key, finish_key;
         Vec mono;

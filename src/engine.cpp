@@ -97,6 +97,15 @@ static void append(std::string& key, std::initializer_list<double> values) { app
 
 Hit Engine::render(const drumform_request& r) {
     const FlushTiny mode;
+    try {
+        return attempt(r);
+    } catch (const Unsupported&) {
+        if (!nets.fall_back()) throw;
+    }
+    return attempt(r);
+}
+
+Hit Engine::attempt(const drumform_request& r) {
     validate(r);
     if (r.adapter && r.adapter->base != nets.digest()) throw std::invalid_argument("This fine-tune was made for other Drumform weights");
     const Instrument k = (Instrument)r.instrument;

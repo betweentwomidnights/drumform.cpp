@@ -90,10 +90,11 @@ DRUMFORM_API int drumform_api_version(void);
 DRUMFORM_API const char* drumform_version(void);
 
 /* device: NULL or "" for the best GPU, falling back to the CPU; "cpu"; "gpu"; or "gpu:<index or name>".
+ * A GPU can turn out to lack an operation at the first render. With NULL or "" the engine then moves to the CPU.
  * threads: for the CPU, 0 to choose. Returns NULL on failure. */
 DRUMFORM_API drumform_engine* drumform_open(const char* model, const char* device, int threads, char* error, size_t error_size);
 DRUMFORM_API void drumform_close(drumform_engine* engine);
-DRUMFORM_API const char* drumform_backend(const drumform_engine* engine);
+DRUMFORM_API const char* drumform_backend(const drumform_engine* engine); /* valid until the next render */
 
 /* What a control's values stand for: center + value * scale. Attack, body and decay are in log2 of ms after
  * the strike. Held times that cannot go together are fitted: the earlier one pushes the later ones.

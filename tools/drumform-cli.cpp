@@ -113,7 +113,8 @@ static int run(const std::vector<std::string>& a) {
     if (!adapter.empty() && !(r.adapter = drumform_adapter_open(adapter.c_str(), error, sizeof error))) throw std::runtime_error(error);
     drumform_engine* e = drumform_open(model.c_str(), device.c_str(), threads, error, sizeof error);
     if (!e) throw std::runtime_error(error);
-    std::fprintf(stderr, "%s\n", drumform_backend(e));
+    std::string backend = drumform_backend(e);
+    std::fprintf(stderr, "%s\n", backend.c_str());
     int status = 0;
     for (int n = 0; n < count && !status; n++, r.seed++) {
         std::string path = files[0];
@@ -122,6 +123,7 @@ static int run(const std::vector<std::string>& a) {
             path.insert(dot == std::string::npos || (slash != std::string::npos && dot < slash) ? path.size() : dot, "-" + std::to_string(n + 1));
         }
         drumform_hit* hit = drumform_render(e, &r, nullptr, nullptr, error, sizeof error);
+        if (backend != drumform_backend(e)) std::fprintf(stderr, "It cannot run this model, so this is %s\n", (backend = drumform_backend(e)).c_str());
         if (!hit || drumform_write_wav(path.c_str(), hit, error, sizeof error)) {
             std::fprintf(stderr, "%s\n", error);
             status = 1;
