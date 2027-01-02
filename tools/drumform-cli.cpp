@@ -113,7 +113,8 @@ static int run(const std::vector<std::string>& a) {
     if (!adapter.empty() && !(r.adapter = drumform_adapter_open(adapter.c_str(), error, sizeof error))) throw std::runtime_error(error);
     drumform_engine* e = drumform_open(model.c_str(), device.c_str(), threads, error, sizeof error);
     if (!e) throw std::runtime_error(error);
-    std::fprintf(stderr, "%s\n", drumform_backend(e));
+    std::string backend = drumform_backend(e);
+    std::fprintf(stderr, "%s\n", backend.c_str());
     int status = 0;
     for (int n = 0; n < count && !status; n++, r.seed++) {
         std::string path = files[0];
@@ -122,6 +123,7 @@ static int run(const std::vector<std::string>& a) {
             path.insert(dot == std::string::npos || (slash != std::string::npos && dot < slash) ? path.size() : dot, "-" + std::to_string(n + 1));
         }
         drumform_hit* hit = drumform_render(e, &r, nullptr, nullptr, error, sizeof error);
+        if (backend != drumform_backend(e)) std::fprintf(stderr, "It cannot run this model, so this is %s\n", (backend = drumform_backend(e)).c_str());
         if (!hit || drumform_write_wav(path.c_str(), hit, error, sizeof error)) {
             std::fprintf(stderr, "%s\n", error);
             status = 1;
@@ -149,12 +151,6 @@ int wmain(int argc, wchar_t** argv) {
         if (n > 1) WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, &s[0], n, nullptr, nullptr);
         args.push_back(s);
     }
-#ifdef DRUMFORM_DELAYED_VULKAN
-    if (!LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
-        std::fprintf(stderr, "Drumform needs Vulkan. Update this computer's graphics driver.\n");
-        return 1;
-    }
-#endif
 #else
 int main(int argc, char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);

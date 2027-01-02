@@ -1,20 +1,12 @@
 #include "Kit.h"
 #include "dsp.h"
-
-#include "ggml-backend.h"
+#include "nets.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <map>
-
-#if defined(_WIN32) && defined(DRUMFORM_PLUGIN_VULKAN)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 bool PadRequest::sameDrum(const PadRequest& o) const {
   const auto &a = settings, &b = o.settings;
@@ -62,6 +54,19 @@ struct Kit::Engine {
   drumform_engine* engine = nullptr;
   std::mutex mutex; // the engine takes one caller at a time
   ~Engine() { drumform_close(engine); }
+  // The device, which can change during a render. Kits share the engine, so ask here and not the engine.
+  std::string name() const {
+    std::lock_guard<std::mutex> lock(named_);
+    return name_;
+  }
+  void rename() { // between renders
+    std::lock_guard<std::mutex> lock(named_);
+    name_ = drumform_backend(engine);
+  }
+
+private:
+  mutable std::mutex named_;
+  std::string name_;
 };
 
 std::shared_ptr<Kit::Engine> Kit::open(const std::string& model, const std::string& device, std::string& error) {
@@ -70,17 +75,10 @@ std::shared_ptr<Kit::Engine> Kit::open(const std::string& model, const std::stri
   std::lock_guard<std::mutex> lock(mutex);
   auto& entry = engines[device + "|" + model];
   if (auto engine = entry.lock()) return engine;
-#if defined(_WIN32) && defined(DRUMFORM_PLUGIN_VULKAN)
-  {
+  if (device != "cpu") {
     const auto turn = graphicsTurn();
-    // Loaded on first use, so the plug-in itself opens on a computer without Vulkan.
-    if (!LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
-      error = "Drumform needs Vulkan. Update this computer's graphics driver.";
-      return nullptr;
-    }
-    ggml_backend_dev_count(); // starts Vulkan, once per process
+    drumform::find_gpus();
   }
-#endif
   char text[512] = "";
   auto* opened = drumform_open(model.c_str(), device.c_str(), 0, text, sizeof(text));
   if (!opened) {
@@ -89,6 +87,7 @@ std::shared_ptr<Kit::Engine> Kit::open(const std::string& model, const std::stri
   }
   auto engine = std::make_shared<Engine>();
   engine->engine = opened;
+  engine->rename();
   entry = engine;
   return engine;
 }
@@ -258,21 +257,37 @@ SamplePtr Kit::heard(int pad) {
 
 using PadTakes = std::array<SamplePtr, TAKES>;
 
+// Where a hit starts to sound, a little before the strike or after it. The gate looks near the strike only,
+// so a loud tail cannot raise it, and never passes a sample above -42 dB. From Drumform Studio.
+static constexpr int HEADROOM = 8;
+static int startOf(const drumform_hit& hit) {
+  const int end = std::min(hit.frames, DRUMFORM_PREROLL + DRUMFORM_RATE * 40 / 1000);
+  const auto level = [&](int i) {
+    float top = 0;
+    for (int c = 0; c < hit.channels; c++) top = std::max(top, std::abs(hit.audio[i * hit.channels + c]));
+    return top;
+  };
+  float top = 0;
+  for (int i = 0; i < end; i++) top = std::max(top, level(i));
+  const float gate = std::clamp(top * .0125f, .0003f, .008f);
+  for (int i = 0; i < end; i++) if (level(i) > gate) return std::max(0, i - HEADROOM);
+  return DRUMFORM_PREROLL - HEADROOM;
+}
+
 static std::shared_ptr<PadSample> convert(const HitPtr& hit, const PadRequest& request, double rate) {
   auto sample = std::make_shared<PadSample>();
   sample->rate = rate;
   sample->request = request;
   sample->request.settings.prompt = nullptr;
   sample->hit = hit;
-  // The preroll is silent until just before the strike. Skipping it makes the pad answer sooner.
-  constexpr int start = DRUMFORM_PREROLL - 72;
+  const int start = startOf(*hit); // skipping the silence before it makes the pad answer sooner
   std::vector<drumform::Vec> channels(hit->channels);
   for (int c = 0; c < hit->channels; c++)
     for (int i = start; i < hit->frames; i++) channels[c].push_back(hit->audio[i * hit->channels + c]);
   if (rate != DRUMFORM_RATE) channels = drumform::resample(channels, DRUMFORM_RATE / rate);
   for (int channel = 0; channel < 2; channel++) {
     auto audio = channels[std::min(channel, hit->channels - 1)];
-    const size_t fade = std::min<size_t>(audio.size(), 24);
+    const size_t fade = std::min<size_t>(audio.size(), HEADROOM);
     for (size_t i = 0; i < fade; i++) audio[i] *= static_cast<double>(i) / fade;
     sample->audio[channel].assign(audio.begin(), audio.end());
   }
@@ -404,7 +419,7 @@ void Kit::run() {
       engine = open(model, device, error);
       lock.lock();
       if (configured_ != configured) continue;
-      message_ = engine ? drumform_backend(engine->engine) : error;
+      message_ = engine ? engine->name() : error;
       for (int pad = 0; engine && pad < PADS; pad++) {
         for (int i = 0; i < 3; i++) drumform_control_scale(engine->engine, pad, DRUMFORM_ATTACK + i, &times_[pad].center[i], &times_[pad].scale[i]);
         drumform_control_scale(engine->engine, pad, DRUMFORM_PITCH, &pitch_[pad][0], &pitch_[pad][1]);
@@ -440,10 +455,13 @@ void Kit::run() {
       const auto settings = settingsOf(request);
       std::lock_guard<std::mutex> turn(engine->mutex);
       hit = wrap(drumform_render(engine->engine, &settings, cancel, &watch, error, sizeof(error)));
+      engine->rename();
       if (!hit && cancel(&watch)) break;
     }
     const auto sample = hit && rate > 0 ? convert(hit, request, rate) : nullptr;
+    const auto device = engine->name();
     lock.lock();
+    if (configured_ == configured) message_ = device;
     auto& slot = slots_[pad];
     if (sample) sample->stale = slot.wanted.reload && !request.sameSettings(slot.wanted);
     if (!extra && sample) publish(pad, sample, true);

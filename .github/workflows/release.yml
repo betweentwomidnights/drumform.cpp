@@ -89,18 +89,15 @@ jobs:
         shell: pwsh
         run: ./releases/check-windows.ps1 stage
 
-      # The runner has no GPU. Without Vulkan either, the tool should say so rather than fail to start.
+      # The runner has no GPU, and no Vulkan either, so this has to end up on the CPU by itself.
       - name: Render a hit
         run: |
           curl -fsSL -o model.gguf "$MODEL_URL"
           echo "$MODEL_SHA256  model.gguf" | sha256sum -c
-          if [ -f "$SYSTEMROOT/System32/vulkan-1.dll" ]; then
-            stage/drumform-cli/drumform-cli.exe snare snare.wav --starter -m model.gguf --device cpu
-            test -s snare.wav
-          else
-            stage/drumform-cli/drumform-cli.exe snare snare.wav -m model.gguf 2>&1 | tee message.txt || true
-            grep -q "needs Vulkan" message.txt
-          fi
+          ls "$SYSTEMROOT/System32/vulkan-1.dll" || true
+          stage/drumform-cli/drumform-cli.exe snare snare.wav --starter -m model.gguf 2>&1 | tee message.txt
+          test -s snare.wav
+          grep -q "^CPU" message.txt
 
       - name: Zip
         run: |
@@ -170,13 +167,13 @@ jobs:
           stage/drumform-cli/drumform-cli snare cpu.wav --starter -m model.gguf --device cpu
           test -s cpu.wav
 
-      # The runner's GPU is a virtual one, so this is a first look and not the test of a real Mac.
-      - name: Render a hit with Metal
-        continue-on-error: true
+      # The runner's GPU is a virtual one that lacks an operation, so this has to move to the CPU by itself.
+      # It says nothing about Metal on a real Mac.
+      - name: Render a hit on whatever works
         timeout-minutes: 5
         run: |
-          stage/drumform-cli/drumform-cli snare metal.wav --starter -m model.gguf --device gpu
-          test -s metal.wav
+          stage/drumform-cli/drumform-cli snare any.wav --starter -m model.gguf
+          test -s any.wav
 
       # The Developer ID identity goes into a throwaway keychain that only codesign may
       # use, and the keychain and key files are deleted when the job ends.

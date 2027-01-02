@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(drumform_cpp VERSION 0.1.0 LANGUAGES C CXX)
+project(drumform_cpp VERSION 0.2.0 LANGUAGES C CXX)
 
 if(WIN32)
     # Keep ggml's nested Vulkan shader build near this build root: long paths break MSBuild.
@@ -58,7 +58,8 @@ if(DRUMFORM_TRIM_SOURCE_PATHS)
         "$<$<COMPILE_LANG_AND_ID:C,MSVC>:/d1trimfile:${_native}>"
         "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/d1trimfile:${_native}>"
         "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.>"
-        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.>")
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.>"
+        "$<$<COMPILE_LANGUAGE:OBJC,OBJCXX>:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.>") # ggml's Metal backend
     if(MSVC)
         add_compile_options("$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/d1trimfile:${_native}>")
     endif()
@@ -70,7 +71,7 @@ file(GLOB _sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
 add_library(drumform_core STATIC ${_sources})
 target_include_directories(drumform_core PUBLIC src include PRIVATE third_party/pocketfft)
 target_link_libraries(drumform_core PUBLIC ggml)
-target_compile_definitions(drumform_core PRIVATE DRUMFORM_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(drumform_core PRIVATE DRUMFORM_VERSION="${PROJECT_VERSION}" $<$<BOOL:${DRUMFORM_VULKAN}>:DRUMFORM_VULKAN>)
 set_target_properties(drumform_core PROPERTIES CXX_VISIBILITY_PRESET hidden)
 if(MSVC)
     target_compile_options(drumform_core PRIVATE /utf-8 /W3 /wd4244 /wd4267 /wd4305)

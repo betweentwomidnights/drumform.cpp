@@ -20,9 +20,17 @@ struct HostArray {
     size_t size() const { return f.size() + d.size(); }
 };
 
+// The GPU lacks an operation that a network needs.
+struct Unsupported : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// Finds the GPUs, which starts their drivers. Once per process, and not needed for the CPU.
+void find_gpus();
+
 class Nets {
 public:
-    // device: "" or "gpu" for the largest GPU, "gpu:<index or name>", or "cpu".
+    // device: "" or "gpu" for the largest GPU, "gpu:<index or name>", or "cpu". Only "" may end up on the CPU.
     Nets(const std::string& path, const std::string& device, int threads);
     ~Nets();
     Nets(const Nets&) = delete;
@@ -31,6 +39,8 @@ public:
     const HostArray& array(const std::string& name) const; // scales., cond., stereo., potion., body.table and a few more
     const std::vector<std::string>& strings(const std::string& key) const;
     const std::string& digest() const;
+    // After Unsupported: moves to the CPU when the device was left open. What array() returned is gone then.
+    bool fall_back();
 
     // Called between solver steps; returning true stops with an exception.
     std::function<bool()> cancelled;
@@ -50,6 +60,10 @@ public:
 
 private:
     struct Impl;
+    void load(const std::string& device);
+    std::string path_;
+    int threads_;
+    bool open_; // the device was left open
     std::unique_ptr<Impl> d;
 };
 

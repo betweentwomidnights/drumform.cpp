@@ -157,10 +157,13 @@ int main(int argc, char** argv) {
             const Audio finished = finish(e.nets, ref.at(t + "colored"), k, r.seed, r.width, r.hz, tail_of(r), pitch);
             check(t + "finished", flat(finished), -90);
             // And once from the request alone.
+            const Plan planned = e.plan(r);
             const auto start = std::chrono::steady_clock::now();
             const Hit hit = e.render(r);
             const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             check(t + "z", hit.plan.z, -100);
+            if (planned.z != hit.plan.z || planned.proposal != hit.plan.proposal || planned.cues != hit.plan.cues || planned.notes != hit.plan.notes)
+                failures++, std::printf("FAIL the plan differs from the render\n");
             VecF offset = hit.plan.offset;
             check(t + "offset", offset, -100);
             check(t + "shift", hit.plan.shift, -100);
