@@ -258,21 +258,37 @@ SamplePtr Kit::heard(int pad) {
 
 using PadTakes = std::array<SamplePtr, TAKES>;
 
+// Where a hit starts to sound, a little before the strike or after it. The gate looks near the strike only,
+// so a loud tail cannot raise it, and never passes a sample above -42 dB. From Drumform Studio.
+static constexpr int HEADROOM = 8;
+static int startOf(const drumform_hit& hit) {
+  const int end = std::min(hit.frames, DRUMFORM_PREROLL + DRUMFORM_RATE * 40 / 1000);
+  const auto level = [&](int i) {
+    float top = 0;
+    for (int c = 0; c < hit.channels; c++) top = std::max(top, std::abs(hit.audio[i * hit.channels + c]));
+    return top;
+  };
+  float top = 0;
+  for (int i = 0; i < end; i++) top = std::max(top, level(i));
+  const float gate = std::clamp(top * .0125f, .0003f, .008f);
+  for (int i = 0; i < end; i++) if (level(i) > gate) return std::max(0, i - HEADROOM);
+  return DRUMFORM_PREROLL - HEADROOM;
+}
+
 static std::shared_ptr<PadSample> convert(const HitPtr& hit, const PadRequest& request, double rate) {
   auto sample = std::make_shared<PadSample>();
   sample->rate = rate;
   sample->request = request;
   sample->request.settings.prompt = nullptr;
   sample->hit = hit;
-  // The preroll is silent until just before the strike. Skipping it makes the pad answer sooner.
-  constexpr int start = DRUMFORM_PREROLL - 72;
+  const int start = startOf(*hit); // skipping the silence before it makes the pad answer sooner
   std::vector<drumform::Vec> channels(hit->channels);
   for (int c = 0; c < hit->channels; c++)
     for (int i = start; i < hit->frames; i++) channels[c].push_back(hit->audio[i * hit->channels + c]);
   if (rate != DRUMFORM_RATE) channels = drumform::resample(channels, DRUMFORM_RATE / rate);
   for (int channel = 0; channel < 2; channel++) {
     auto audio = channels[std::min(channel, hit->channels - 1)];
-    const size_t fade = std::min<size_t>(audio.size(), 24);
+    const size_t fade = std::min<size_t>(audio.size(), HEADROOM);
     for (size_t i = 0; i < fade; i++) audio[i] *= static_cast<double>(i) / fade;
     sample->audio[channel].assign(audio.begin(), audio.end());
   }
