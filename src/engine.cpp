@@ -95,22 +95,20 @@ template <class C> static void append(std::string& key, const C& values) {
 }
 static void append(std::string& key, std::initializer_list<double> values) { append(key, Vec(values)); }
 
-Hit Engine::render(const drumform_request& r) {
+// Runs it again on the CPU when the GPU turns out to lack an operation.
+template <class F> static auto anywhere(Nets& nets, const F& run) {
     const FlushTiny mode;
     try {
-        return attempt(r);
+        return run();
     } catch (const Unsupported&) {
         if (!nets.fall_back()) throw;
     }
-    return attempt(r);
+    return run();
 }
 
-Hit Engine::attempt(const drumform_request& r) {
-    validate(r);
-    if (r.adapter && r.adapter->base != nets.digest()) throw std::invalid_argument("This fine-tune was made for other Drumform weights");
-    const Instrument k = (Instrument)r.instrument;
+static Request request_of(const drumform_request& r) {
     Request q;
-    q.instrument = k;
+    q.instrument = (Instrument)r.instrument;
     q.prompt = r.prompt ? r.prompt : "";
     q.seed = r.seed;
     q.amount = r.amount;
@@ -118,8 +116,27 @@ Hit Engine::attempt(const drumform_request& r) {
     q.hz = r.hz;
     q.frozen = r.frozen != 0;
     for (int i = 0; i < CONTROLS; i++) q.held[i] = r.held >> i & 1, q.knobs[i] = r.knobs[i], q.base[i] = r.base[i];
+    return q;
+}
+
+void Engine::check(const drumform_request& r) const {
+    validate(r);
+    if (r.adapter && r.adapter->base != nets.digest()) throw std::invalid_argument("This fine-tune was made for other Drumform weights");
+}
+
+Plan Engine::plan(const drumform_request& r) {
+    check(r);
+    return anywhere(nets, [&] { return reader.plan(request_of(r)); });
+}
+Hit Engine::render(const drumform_request& r) {
+    check(r);
+    return anywhere(nets, [&] { return attempt(r); });
+}
+
+Hit Engine::attempt(const drumform_request& r) {
+    const Instrument k = (Instrument)r.instrument;
     Hit hit;
-    hit.plan = reader.plan(q);
+    hit.plan = reader.plan(request_of(r));
     const Plan& p = hit.plan;
 
     VecF style, offset = p.offset;
@@ -264,7 +281,7 @@ struct Result : drumform_hit {
 };
 drumform_hit* result(Hit hit, const drumform_request& r, const std::string& digest, int64_t start) {
     auto out = std::make_unique<Result>();
-    const int channels = (int)hit.audio.size(), frames = (int)hit.audio[0].size();
+    const int channels = (int)hit.audio.size(), frames = channels ? (int)hit.audio[0].size() : 0; // a plan has none
     out->samples.resize((size_t)channels * frames);
     for (int c = 0; c < channels; c++)
         for (int i = 0; i < frames; i++) out->samples[(size_t)i * channels + c] = (float)hit.audio[c][i];
@@ -362,12 +379,28 @@ void drumform_starter(drumform_request* r, int instrument) {
     r->suggest = starts[instrument].suggest;
 }
 
+// The model that a preset names.
+static std::string digest_of(const drumform_engine* e, const drumform_request* r) {
+    const std::string& base = e->engine.nets.digest();
+    return r->adapter ? base + "+" + r->adapter->id : base;
+}
+drumform_hit* drumform_plan(drumform_engine* e, const drumform_request* r, char* error, size_t size) {
+    try {
+        const int64_t start = ggml_time_us();
+        e->engine.nets.cancelled = nullptr;
+        Hit hit;
+        hit.plan = e->engine.plan(*r);
+        return result(std::move(hit), *r, digest_of(e, r), start);
+    } catch (const std::exception& x) {
+        report(error, size, x.what());
+        return nullptr;
+    }
+}
 drumform_hit* drumform_render(drumform_engine* e, const drumform_request* r, drumform_cancel cancel, void* user, char* error, size_t size) {
     try {
         const int64_t start = ggml_time_us();
         e->engine.nets.cancelled = cancel ? std::function<bool()>([=] { return cancel(user) != 0; }) : nullptr;
-        const std::string& base = e->engine.nets.digest();
-        return result(e->engine.render(*r), *r, r->adapter ? base + "+" + r->adapter->id : base, start);
+        return result(e->engine.render(*r), *r, digest_of(e, r), start);
     } catch (const std::exception& x) {
         report(error, size, x.what());
         return nullptr;
@@ -378,6 +411,7 @@ drumform_hit* drumform_refinish(const drumform_hit* hit, const drumform_request*
         const int64_t start = ggml_time_us();
         const Result& from = static_cast<const Result&>(*hit);
         validate(*r);
+        if (!from.made.sculptor) throw std::invalid_argument("A plan has no sound. Render it first.");
         Hit made;
         made.plan = from.made.plan;
         made.pitch = from.made.pitch;
@@ -393,6 +427,7 @@ void drumform_hit_free(drumform_hit* hit) { delete static_cast<Result*>(hit); }
 
 void drumform::write_wav(const std::string& path, const drumform_hit& hit, const std::string& preset) {
     const Result& r = static_cast<const Result&>(hit);
+    if (!r.frames) throw std::invalid_argument("A plan has no sound. Render it first.");
     std::string data, head;
     const auto put = [](std::string& s, uint32_t v, int bytes) { for (int i = 0; i < bytes; i++) s += (char)(v >> (8 * i)); };
     for (int i = 0; i < r.frames; i++)

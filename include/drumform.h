@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define DRUMFORM_API_VERSION 2
+#define DRUMFORM_API_VERSION 3
 #define DRUMFORM_RATE 44100
 #define DRUMFORM_PREROLL 256     /* samples before the strike */
 #define DRUMFORM_CONTROLS 12
@@ -113,6 +113,9 @@ DRUMFORM_API void drumform_starter(drumform_request* request, int instrument);
 
 DRUMFORM_API drumform_hit* drumform_render(drumform_engine* engine, const drumform_request* request,
                                            drumform_cancel cancel, void* user, char* error, size_t error_size);
+/* What drumform_render would make of the request, without making it: a hit with controls, proposed, cues,
+ * unmatched, notes and preset, and no audio. It takes about 20 ms, on a CPU too. Free it like any other hit. */
+DRUMFORM_API drumform_hit* drumform_plan(drumform_engine* engine, const drumform_request* request, char* error, size_t error_size);
 /* The same hit with the timing, tone, semitones, keep_envelope and pin_* of `request`. The rest of the
  * request must match the one that made the hit. It needs no engine, so any thread can call it at any time. */
 DRUMFORM_API drumform_hit* drumform_refinish(const drumform_hit* hit, const drumform_request* request, char* error, size_t error_size);
